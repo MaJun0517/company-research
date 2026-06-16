@@ -1,0 +1,8 @@
+output/*
+!output/.gitkeep
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+dist/
+.env
