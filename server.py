@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from preflight import run_all_checks, CheckLevel
 from generator import generate_reports
 
@@ -173,6 +174,11 @@ async def download(filename: str):
         raise HTTPException(status_code=404, detail="文件不存在")
 
     return FileResponse(file_path, filename=filename)
+
+
+# Mount static files (after routes to avoid shadowing)
+if os.path.exists(STATIC_DIR):
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 # ---- 启动逻辑 ----
