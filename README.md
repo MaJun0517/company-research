@@ -8,6 +8,22 @@ Powered by Claude Code's built-in search and writing capabilities.
 
 - **[Claude Code CLI](https://docs.anthropic.com/claude-code)** installed and configured with an API key (Anthropic native or compatible third-party like DeepSeek)
 - **Python 3.10+** installed
+- **Tool permissions configured** — Add the following to `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch",
+      "Write",
+      "Read"
+    ]
+  }
+}
+```
+
+This allows `claude -p` (non-interactive mode) to search the web and write files automatically.
 
 ## Quick Start
 

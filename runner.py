@@ -1,11 +1,30 @@
 """Claude Code CLI 子进程调用封装"""
 import asyncio
+import os
 import re
+import shutil
 
 
 class ClaudeRunnerError(Exception):
     """Claude CLI 调用失败"""
     pass
+
+
+def _find_claude() -> str:
+    """查找 claude CLI 可执行文件路径"""
+    # 首先尝试直接查找
+    claude_path = shutil.which('claude')
+    if claude_path:
+        return claude_path
+    # Windows: 检查 npm 全局安装路径
+    if os.name == 'nt':
+        for base in [os.path.expandvars(r'%APPDATA%\\npm'),
+                     os.path.expandvars(r'%LOCALAPPDATA%\\npm')]:
+            for name in ['claude.cmd', 'claude.exe', 'claude']:
+                path = os.path.join(base, name)
+                if os.path.exists(path):
+                    return path
+    return 'claude'  # fallback
 
 
 def _sanitize_prompt(prompt: str) -> str:
@@ -32,10 +51,12 @@ async def run_claude(prompt: str, timeout: int = 600) -> str:
         ClaudeRunnerError: CLI 调用失败或超时
     """
     prompt = _sanitize_prompt(prompt)
+    claude_bin = _find_claude()
 
     try:
         proc = await asyncio.create_subprocess_exec(
-            'claude', '-p', prompt,
+            claude_bin, '-p', prompt,
+            '--output-format', 'text',
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
