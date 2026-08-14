@@ -2,6 +2,7 @@
 import re
 import os
 from datetime import date
+from urllib.parse import urlparse
 from docx import Document
 from docx.shared import Pt, RGBColor, Cm
 from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -79,6 +80,51 @@ def _set_run_font(run, font_name='微软雅黑', size=None):
         run.font.size = Pt(size)
 
 
+def _link_to_domain(text: str) -> str:
+    """把 markdown 链接 [text](url) 替换为 text (域名)，去噪"""
+    def repl(m):
+        label = m.group(1).strip()
+        url = m.group(2).strip()
+        try:
+            netloc = urlparse(url).netloc
+            domain = netloc[4:] if netloc.startswith('www.') else netloc
+            return f'{label} ({domain})' if domain else f'{label} ({url})'
+        except Exception:
+            return f'{label} ({url})'
+    return re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', repl, text)
+
+
+def _style_headings(doc):
+    """标题专业化：Heading 1-6 微软雅黑、黑色、加粗、字号分级"""
+    sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 11}
+    for level, size in sizes.items():
+        style = doc.styles[f'Heading {level}']
+        font = style.font
+        font.name = '微软雅黑'
+        font.size = Pt(size)
+        font.bold = True
+        font.color.rgb = RGBColor(0, 0, 0)
+        style.element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+
+
+def _set_table_widths(table, headers, rows):
+    """按列内容长度启发式分配列宽（合计 16cm，每列 ≥2cm）"""
+    col_lens = [len(h) for h in headers]
+    for row in rows:
+        for ci, cell in enumerate(row):
+            if ci < len(col_lens):
+                col_lens[ci] = max(col_lens[ci], len(cell))
+    total = sum(max(l, 1) for l in col_lens)
+    widths = [max(2.0, 16.0 * max(l, 1) / total) for l in col_lens]
+    scale = 16.0 / sum(widths)
+    widths = [w * scale for w in widths]
+    table.autofit = False
+    for ci, w in enumerate(widths):
+        table.columns[ci].width = Cm(w)  # 设网格列宽 gridCol
+        for row in table.rows:
+            row.cells[ci].width = Cm(w)  # 设单元格宽度 tcW
+
+
 def _add_formatted_paragraph(doc, text: str, style=None, bold_pattern=True, preserve_urls=True, code_pattern=True):
     """
     添加段落并处理内联格式：**粗体**、[链接](url)、`代码`
@@ -92,9 +138,9 @@ def _add_formatted_paragraph(doc, text: str, style=None, bold_pattern=True, pres
     if not text:
         return p
 
-    # 先处理链接 [text](url) → text (url)，在解析粗体之前完成
+    # 先处理链接 [text](url) → text (域名)，在解析粗体之前完成
     if preserve_urls:
-        text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', text)
+        text = _link_to_domain(text)
 
     # 分段解析 **bold** 和 `code`
     # 使用正则找出所有 token 并依次添加 run
@@ -215,9 +261,18 @@ def _restart_page_numbering(section):
     pg_num_type.set(qn('w:start'), '1')
 
 
-def _setup_body_section(doc):
-    """新建正文 section：页脚页码 + 页码从 1 重计"""
+def _setup_body_section(doc, header_text):
+    """新建正文 section：页眉（标题）+ 页脚页码 + 页码从 1 重计"""
     section = doc.add_section()
+    # 页眉：标题 · 调研日期（9pt 居中）
+    header = section.header
+    header.is_linked_to_previous = False
+    hp = header.paragraphs[0]
+    hp.text = ''
+    hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = hp.add_run(header_text)
+    _set_run_font(run, size=9)
+    # 页脚：第 X 页
     footer = section.footer
     footer.is_linked_to_previous = False
     p = footer.paragraphs[0]
@@ -245,6 +300,7 @@ def convert(md_path: str, docx_path: str):
 
     doc = Document()
     _style_document(doc)
+    _style_headings(doc)
     _set_page_margins(doc)
 
     lines = content.split('\n')
@@ -252,7 +308,8 @@ def convert(md_path: str, docx_path: str):
     if title:
         _add_cover(doc, title)
         _add_toc(doc)
-        _setup_body_section(doc)
+        today = date.today().strftime('%Y年%m月%d日')
+        _setup_body_section(doc, f'{title} · 调研日期：{today}')
 
     i = 0
     in_code = False
@@ -296,6 +353,7 @@ def convert(md_path: str, docx_path: str):
                 table = doc.add_table(rows=1 + len(rows), cols=len(headers),
                                       style='Light Grid Accent 1')
                 table.alignment = WD_TABLE_ALIGNMENT.CENTER
+                _set_table_widths(table, headers, rows)  # 按内容启发式设列宽
                 for ci, h in enumerate(headers):
                     _add_run_to_cell(table.rows[0].cells[ci], h, bold=True)
                 _repeat_header_row(table.rows[0])  # 表头跨页重复
@@ -308,13 +366,11 @@ def convert(md_path: str, docx_path: str):
 
         stripped = line.strip()
 
-        # 标题 — 使用通用正则匹配，支持 1-6 级（python-docx 默认模板含 Heading 1-9）
+        # 标题 — 使用通用正则匹配，支持 1-6 级（样式已由 _style_headings 统一）
         heading_match = re.match(r'^(#{1,6})\s+(.+)', stripped)
         if heading_match:
             level = len(heading_match.group(1))
-            h = doc.add_heading(heading_match.group(2), level=level)
-            for run in h.runs:
-                _set_run_font(run)
+            doc.add_heading(heading_match.group(2), level=level)
 
         # 引用
         elif stripped.startswith('> '):
@@ -330,20 +386,19 @@ def convert(md_path: str, docx_path: str):
         elif re.match(r'^[-*_]{3,}$', stripped):
             doc.add_paragraph('─' * 60)
 
-        # 无序列表
-        elif stripped.startswith('- ') or stripped.startswith('* '):
-            text = stripped[2:]
-            text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', text)
+        # 列表（含嵌套：2 空格/级，最高 3 级）
+        elif re.match(r'^(\s*)([-*]|\d+\.)\s', line):
+            indent = len(line) - len(line.lstrip())
+            level = min(indent // 2, 3)
+            marker = line.lstrip()
+            if re.match(r'^[-*]\s', marker):
+                style = 'List Bullet' if level == 0 else f'List Bullet {level + 1}'
+            else:
+                style = 'List Number' if level == 0 else f'List Number {level + 1}'
+            text = re.sub(r'^([-*]|\d+\.)\s+', '', marker)
+            text = _link_to_domain(text)
             text = re.sub(r'`(.+?)`', r'\1', text)
-            p = doc.add_paragraph(style='List Bullet')
-            p.clear()
-            _add_formatted_runs_to_paragraph(p, text)
-
-        # 数字列表
-        elif re.match(r'^\d+\.\s', stripped):
-            text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', stripped)
-            text = re.sub(r'`(.+?)`', r'\1', text)
-            p = doc.add_paragraph(style='List Number')
+            p = doc.add_paragraph(style=style)
             p.clear()
             _add_formatted_runs_to_paragraph(p, text)
 
