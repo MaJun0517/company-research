@@ -1,8 +1,31 @@
+# Generated reports
 output/*
 !output/.gitkeep
+*报告*.md
+*报告*.docx
+
+# Python
 __pycache__/
 *.pyc
-.venv/
+*.pyo
+.pytest_cache/
 *.egg-info/
 dist/
+.venv/
+venv/
+
+# Word temp files
+~$*.docx
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
 .env
