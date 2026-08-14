@@ -46,7 +46,7 @@ company-research/
 ## 说明
 
 - 报告生成**不走 `claude -p` 子进程**——由 company-research skill 在会话内完成
-- 报告结构：封面 → 目录（Word 中按 F9 刷新）→ 摘要 → 正文 → 综合评估/结论
+- 报告结构：封面 → 目录（打开即可见章节列表，F9 可刷新出页码）→ 摘要 → 正文 → 综合评估/结论
 
 ## License
 

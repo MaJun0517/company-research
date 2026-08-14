@@ -107,6 +107,16 @@ def _style_headings(doc):
         style.element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
 
 
+def _set_update_fields(doc):
+    """设置 w:updateFields，让 Word/WPS 打开时自动刷新所有域（目录、页码）"""
+    settings = doc.settings.element
+    update_fields = settings.find(qn('w:updateFields'))
+    if update_fields is None:
+        update_fields = OxmlElement('w:updateFields')
+        settings.append(update_fields)
+    update_fields.set(qn('w:val'), 'true')
+
+
 def _set_table_widths(table, headers, rows):
     """按列内容长度启发式分配列宽（合计 16cm，每列 ≥2cm）"""
     col_lens = [len(h) for h in headers]
@@ -207,16 +217,26 @@ def _add_cover(doc, title):
     doc.add_page_break()
 
 
-def _add_toc(doc):
-    """目录页：标题 + Word TOC 域（打开后按 F9 刷新）"""
+def _collect_headings(lines):
+    """扫描正文的 1-3 级标题，返回 [(level, text)]，用于目录缓存"""
+    headings = []
+    for line in lines:
+        m = re.match(r'^(#{1,3})\s+(.+)', line.strip())
+        if m:
+            headings.append((len(m.group(1)), m.group(2).strip()))
+    return headings
+
+
+def _add_toc(doc, headings):
+    """目录页：标题 + Word TOC 域。域结果缓存章节列表（打开即可见），F9 可刷新页码。"""
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = p.add_run('目录')
     _set_run_font(run, size=16)
     run.bold = True
+    # TOC 域：begin + instr + separate
     toc_p = doc.add_paragraph()
-    field_run = toc_p.add_run()
-    r = field_run._r
+    r = toc_p.add_run()._r
     fld_begin = OxmlElement('w:fldChar')
     fld_begin.set(qn('w:fldCharType'), 'begin')
     instr = OxmlElement('w:instrText')
@@ -224,15 +244,23 @@ def _add_toc(doc):
     instr.text = r'TOC \o "1-3" \h \z \u'
     fld_sep = OxmlElement('w:fldChar')
     fld_sep.set(qn('w:fldCharType'), 'separate')
-    placeholder = OxmlElement('w:t')
-    placeholder.text = '（目录在 Word 中打开并更新后显示）'
-    fld_end = OxmlElement('w:fldChar')
-    fld_end.set(qn('w:fldCharType'), 'end')
     r.append(fld_begin)
     r.append(instr)
     r.append(fld_sep)
-    r.append(placeholder)
-    r.append(fld_end)
+    # 缓存条目：章节列表（打开即可见，无需刷新）
+    last_p = toc_p
+    for level, text in headings:
+        ep = doc.add_paragraph()
+        ep.paragraph_format.left_indent = Cm(0.5 * (level - 1))
+        run = ep.add_run(text)
+        _set_run_font(run, size=10.5)
+        run.bold = (level == 1)
+        last_p = ep
+    # field end（放在最后一个条目段落）
+    end_r = last_p.add_run()._r
+    fld_end = OxmlElement('w:fldChar')
+    fld_end.set(qn('w:fldCharType'), 'end')
+    end_r.append(fld_end)
 
 
 def _add_page_field(paragraph):
@@ -301,13 +329,14 @@ def convert(md_path: str, docx_path: str):
     doc = Document()
     _style_document(doc)
     _style_headings(doc)
+    _set_update_fields(doc)
     _set_page_margins(doc)
 
     lines = content.split('\n')
     title, lines = _extract_title(lines)
     if title:
         _add_cover(doc, title)
-        _add_toc(doc)
+        _add_toc(doc, _collect_headings(lines))
         today = date.today().strftime('%Y年%m月%d日')
         _setup_body_section(doc, f'{title} · 调研日期：{today}')
 
