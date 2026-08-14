@@ -37,22 +37,30 @@ COLLECTION_SPEC = {
 
 
 def _load_config() -> dict:
-    """读取 .env（简易解析，'#' 注释），环境变量优先"""
+    """读取配置。优先级：环境变量 > 项目 .env > anysearch skill .env > 默认值。"""
     cfg = {
         'ANYSEARCH_ENDPOINT': 'https://api.anysearch.com/mcp',
         'CRAWL4AI_URL': 'http://localhost:11237',
         'CRAWL4AI_API_TOKEN': '',
         'ANYSEARCH_API_KEY': '',
     }
-    env_path = os.path.join(PROJECT_ROOT, '.env')
-    if os.path.exists(env_path):
-        with open(env_path, encoding='utf-8') as f:
+
+    def _parse_env(path: str):
+        if not os.path.exists(path):
+            return
+        with open(path, encoding='utf-8-sig') as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith('#') or '=' not in line:
                     continue
                 k, _, v = line.partition('=')
-                cfg[k.strip()] = v.strip().strip('"').strip("'")
+                v = v.strip().strip('"').strip("'")
+                if v:  # 只接受非空值，避免空占位覆盖已配置项
+                    cfg[k.strip()] = v
+
+    # anysearch skill 的 .env 含 API key（匿名限流过低，采集器直接复用）
+    _parse_env(os.path.join(os.path.expanduser('~'), '.claude', 'skills', 'anysearch', '.env'))
+    _parse_env(os.path.join(PROJECT_ROOT, '.env'))
     for k in cfg:
         if os.environ.get(k):
             cfg[k] = os.environ[k]
@@ -107,8 +115,28 @@ def _search(cfg, query: str, max_results: int = 5) -> list:
     return _parse_search_md(_rpc_text(result))
 
 
+def _crawl4ai_md(cfg, url: str) -> str | None:
+    """crawl4ai /md 端点：url -> markdown；无 token、空壳或失败返回 None"""
+    if not cfg.get('CRAWL4AI_API_TOKEN'):
+        return None
+    try:
+        req = urllib.request.Request(cfg['CRAWL4AI_URL'] + '/md',
+                                     data=json.dumps({'url': url}).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json',
+                                              'Authorization': f'Bearer {cfg["CRAWL4AI_API_TOKEN"]}'})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        md = (data.get('markdown') or '').strip()
+        return md if len(md) >= 50 else None
+    except Exception:
+        return None
+
+
 def _extract(cfg, url: str) -> str | None:
-    """anysearch extract 抓取单页为 markdown；失败返回 None"""
+    """抓取单页为 markdown。优先 crawl4ai /md（JS 渲染），失败回退 anysearch extract。"""
+    md = _crawl4ai_md(cfg, url)
+    if md:
+        return md[:8000]
     try:
         result = _anysearch_call(cfg, 'extract', {'url': url})
         text = _rpc_text(result).strip()
