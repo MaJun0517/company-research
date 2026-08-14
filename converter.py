@@ -1,9 +1,12 @@
 """Markdown → Word 文档转换器"""
 import re
 import os
+from datetime import date
 from docx import Document
 from docx.shared import Pt, RGBColor, Cm
 from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 
@@ -35,10 +38,27 @@ def _add_run_to_cell(cell, text, bold=False, size=9):
     run._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
 
 
+def _is_table_separator(line: str) -> bool:
+    """判断是否是表格分隔行，如 | --- | :--- | ---: | :---: | 等"""
+    stripped = line.strip()
+    if not stripped.startswith('|') or not stripped.endswith('|'):
+        return False
+    # 分隔行的每个单元格只包含 - : 和空格
+    cells = stripped.split('|')[1:-1]
+    if not cells:
+        return False
+    for cell in cells:
+        if not re.match(r'^[\s\-:]+$', cell):
+            return False
+    # 至少包含一个 -
+    return any('-' in cell for cell in cells)
+
+
 def _parse_table(lines):
     """解析 markdown 表格行，返回 (headers, rows) 或 (None, None)"""
-    clean = [l.strip() for l in lines if l.strip() and not l.strip().startswith('|--')]
-    if len(clean) < 2:
+    # 过滤掉分隔行
+    clean = [l.strip() for l in lines if l.strip() and not _is_table_separator(l)]
+    if len(clean) < 1:
         return None, None
     headers = [c.strip() for c in clean[0].split('|')[1:-1]]
     rows = []
@@ -46,6 +66,8 @@ def _parse_table(lines):
         cells = [c.strip() for c in line.split('|')[1:-1]]
         if len(cells) == len(headers):
             rows.append(cells)
+    if not headers:
+        return None, None
     return headers, rows
 
 
@@ -55,6 +77,165 @@ def _set_run_font(run, font_name='微软雅黑', size=None):
     run._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
     if size:
         run.font.size = Pt(size)
+
+
+def _add_formatted_paragraph(doc, text: str, style=None, bold_pattern=True, preserve_urls=True, code_pattern=True):
+    """
+    添加段落并处理内联格式：**粗体**、[链接](url)、`代码`
+
+    - bold_pattern: 是否解析 **粗体**
+    - preserve_urls: 是否保留 URL（[text](url) → text (url)）
+    - code_pattern: 是否解析 `代码`
+    """
+    p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
+
+    if not text:
+        return p
+
+    # 先处理链接 [text](url) → text (url)，在解析粗体之前完成
+    if preserve_urls:
+        text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', text)
+
+    # 分段解析 **bold** 和 `code`
+    # 使用正则找出所有 token 并依次添加 run
+    token_pattern = re.compile(
+        r'(\*\*(.+?)\*\*)|'   # **bold** (group 1=full, group 2=content)
+        r'(`(.+?)`)'           # `code`  (group 3=full, group 4=content)
+    )
+
+    last_end = 0
+    for match in token_pattern.finditer(text):
+        # 添加匹配前的普通文本
+        if match.start() > last_end:
+            normal_text = text[last_end:match.start()]
+            run = p.add_run(normal_text)
+            _set_run_font(run)
+
+        if match.group(1) and bold_pattern:  # **bold**
+            run = p.add_run(match.group(2))
+            run.bold = True
+            _set_run_font(run)
+        elif match.group(3) and code_pattern:  # `code`
+            run = p.add_run(match.group(4))
+            run.font.name = 'Consolas'
+            run.font.size = Pt(9)
+            run.font.color.rgb = RGBColor(60, 60, 60)
+        else:
+            # 回退：直接添加原文
+            run = p.add_run(match.group(0))
+            _set_run_font(run)
+
+        last_end = match.end()
+
+    # 添加剩余的普通文本
+    if last_end < len(text):
+        run = p.add_run(text[last_end:])
+        _set_run_font(run)
+
+    return p
+
+
+def _extract_title(lines):
+    """取首个一级标题作为封面标题，并从正文中移除该行"""
+    for i, line in enumerate(lines):
+        m = re.match(r'^#\s+(.+)$', line.strip())
+        if m:
+            return m.group(1).strip(), lines[:i] + lines[i + 1:]
+    return None, lines
+
+
+def _add_cover(doc, title):
+    """封面：居中大标题 + 调研日期"""
+    today = date.today().strftime('%Y年%m月%d日')
+    for _ in range(4):
+        doc.add_paragraph()
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run(title)
+    _set_run_font(run, size=22)
+    run.bold = True
+    p2 = doc.add_paragraph()
+    p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run2 = p2.add_run(f'调研日期：{today}')
+    _set_run_font(run2, size=14)
+    doc.add_page_break()
+
+
+def _add_toc(doc):
+    """目录页：标题 + Word TOC 域（打开后按 F9 刷新）"""
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run('目录')
+    _set_run_font(run, size=16)
+    run.bold = True
+    toc_p = doc.add_paragraph()
+    field_run = toc_p.add_run()
+    r = field_run._r
+    fld_begin = OxmlElement('w:fldChar')
+    fld_begin.set(qn('w:fldCharType'), 'begin')
+    instr = OxmlElement('w:instrText')
+    instr.set(qn('xml:space'), 'preserve')
+    instr.text = r'TOC \o "1-3" \h \z \u'
+    fld_sep = OxmlElement('w:fldChar')
+    fld_sep.set(qn('w:fldCharType'), 'separate')
+    placeholder = OxmlElement('w:t')
+    placeholder.text = '（目录在 Word 中打开并更新后显示）'
+    fld_end = OxmlElement('w:fldChar')
+    fld_end.set(qn('w:fldCharType'), 'end')
+    r.append(fld_begin)
+    r.append(instr)
+    r.append(fld_sep)
+    r.append(placeholder)
+    r.append(fld_end)
+
+
+def _add_page_field(paragraph):
+    """在段落后插入 PAGE 域（当前页号）"""
+    run = paragraph.add_run()
+    r = run._r
+    fld_begin = OxmlElement('w:fldChar')
+    fld_begin.set(qn('w:fldCharType'), 'begin')
+    instr = OxmlElement('w:instrText')
+    instr.set(qn('xml:space'), 'preserve')
+    instr.text = 'PAGE'
+    fld_end = OxmlElement('w:fldChar')
+    fld_end.set(qn('w:fldCharType'), 'end')
+    r.append(fld_begin)
+    r.append(instr)
+    r.append(fld_end)
+
+
+def _restart_page_numbering(section):
+    """让 section 页码从 1 重新开始"""
+    sectPr = section._sectPr
+    pg_num_type = sectPr.find(qn('w:pgNumType'))
+    if pg_num_type is None:
+        pg_num_type = OxmlElement('w:pgNumType')
+        sectPr.append(pg_num_type)
+    pg_num_type.set(qn('w:start'), '1')
+
+
+def _setup_body_section(doc):
+    """新建正文 section：页脚页码 + 页码从 1 重计"""
+    section = doc.add_section()
+    footer = section.footer
+    footer.is_linked_to_previous = False
+    p = footer.paragraphs[0]
+    p.text = ''
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.add_run('第 ')
+    _add_page_field(p)
+    p.add_run(' 页')
+    _restart_page_numbering(section)
+    return section
+
+
+def _repeat_header_row(row):
+    """表头跨页重复：给首行加 w:tblHeader"""
+    tr_pr = row._tr.get_or_add_trPr()
+    tbl_header = OxmlElement('w:tblHeader')
+    tbl_header.set(qn('w:val'), 'true')
+    tr_pr.append(tbl_header)
 
 
 def convert(md_path: str, docx_path: str):
@@ -67,10 +248,15 @@ def convert(md_path: str, docx_path: str):
     _set_page_margins(doc)
 
     lines = content.split('\n')
+    title, lines = _extract_title(lines)
+    if title:
+        _add_cover(doc, title)
+        _add_toc(doc)
+        _setup_body_section(doc)
+
     i = 0
     in_code = False
     code_lines = []
-    table_buffer = []
 
     while i < len(lines):
         line = lines[i]
@@ -99,39 +285,34 @@ def convert(md_path: str, docx_path: str):
 
         # 表格：缓冲连续的表格行
         if line.strip().startswith('|') and line.strip().endswith('|'):
-            table_buffer.append(line)
-            if i + 1 < len(lines) and lines[i + 1].strip().startswith('|'):
+            table_buffer = [line]
+            # 向后收集所有连续的表格行
+            while i + 1 < len(lines) and lines[i + 1].strip().startswith('|') and lines[i + 1].strip().endswith('|'):
                 i += 1
-                continue
-            else:
-                headers, rows = _parse_table(table_buffer)
-                if headers and rows:
-                    table = doc.add_table(rows=1 + len(rows), cols=len(headers),
-                                          style='Light Grid Accent 1')
-                    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-                    for ci, h in enumerate(headers):
-                        _add_run_to_cell(table.rows[0].cells[ci], h, bold=True)
-                    for ri, row in enumerate(rows):
-                        for ci, val in enumerate(row):
-                            _add_run_to_cell(table.rows[ri + 1].cells[ci], val)
-                    doc.add_paragraph()  # 表后空行
-                table_buffer = []
-                i += 1
-                continue
+                table_buffer.append(lines[i])
+            # 解析并生成表格
+            headers, rows = _parse_table(table_buffer)
+            if headers and rows:
+                table = doc.add_table(rows=1 + len(rows), cols=len(headers),
+                                      style='Light Grid Accent 1')
+                table.alignment = WD_TABLE_ALIGNMENT.CENTER
+                for ci, h in enumerate(headers):
+                    _add_run_to_cell(table.rows[0].cells[ci], h, bold=True)
+                _repeat_header_row(table.rows[0])  # 表头跨页重复
+                for ri, row in enumerate(rows):
+                    for ci, val in enumerate(row):
+                        _add_run_to_cell(table.rows[ri + 1].cells[ci], val)
+                doc.add_paragraph()  # 表后空行
+            i += 1
+            continue
 
         stripped = line.strip()
 
-        # 标题
-        if stripped.startswith('# ') and not stripped.startswith('## '):
-            h = doc.add_heading(stripped[2:], level=1)
-            for run in h.runs:
-                _set_run_font(run)
-        elif stripped.startswith('## ') and not stripped.startswith('### '):
-            h = doc.add_heading(stripped[3:], level=2)
-            for run in h.runs:
-                _set_run_font(run)
-        elif stripped.startswith('### ') and not stripped.startswith('#### '):
-            h = doc.add_heading(stripped[4:], level=3)
+        # 标题 — 使用通用正则匹配，支持 1-6 级（python-docx 默认模板含 Heading 1-9）
+        heading_match = re.match(r'^(#{1,6})\s+(.+)', stripped)
+        if heading_match:
+            level = len(heading_match.group(1))
+            h = doc.add_heading(heading_match.group(2), level=level)
             for run in h.runs:
                 _set_run_font(run)
 
@@ -139,42 +320,72 @@ def convert(md_path: str, docx_path: str):
         elif stripped.startswith('> '):
             p = doc.add_paragraph()
             p.paragraph_format.left_indent = Cm(1.5)
-            run = p.add_run(stripped[2:])
+            quote_text = re.sub(r'^>\s*', '', stripped)  # 支持嵌套引用 > > text
+            run = p.add_run(quote_text)
             _set_run_font(run)
             run.italic = True
             run.font.color.rgb = RGBColor(85, 85, 85)
 
         # 分割线
-        elif stripped == '---':
+        elif re.match(r'^[-*_]{3,}$', stripped):
             doc.add_paragraph('─' * 60)
 
         # 无序列表
         elif stripped.startswith('- ') or stripped.startswith('* '):
-            text = re.sub(r'\*\*(.*?)\*\*', r'\1', stripped[2:])
-            text = re.sub(r'`(.*?)`', r'\1', text)
-            text = re.sub(r'\[(.*?)\]\(.*?\)', r'\1', text)
-            p = doc.add_paragraph(text, style='List Bullet')
-            for run in p.runs:
-                _set_run_font(run)
+            text = stripped[2:]
+            text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', text)
+            text = re.sub(r'`(.+?)`', r'\1', text)
+            p = doc.add_paragraph(style='List Bullet')
+            p.clear()
+            _add_formatted_runs_to_paragraph(p, text)
 
         # 数字列表
         elif re.match(r'^\d+\.\s', stripped):
-            text = re.sub(r'\*\*(.*?)\*\*', r'\1', stripped)
-            text = re.sub(r'\[(.*?)\]\(.*?\)', r'\1', text)
-            p = doc.add_paragraph(text, style='List Number')
-            for run in p.runs:
-                _set_run_font(run)
+            text = re.sub(r'\[([^\]]*?)\]\(([^)]*?)\)', r'\1 (\2)', stripped)
+            text = re.sub(r'`(.+?)`', r'\1', text)
+            p = doc.add_paragraph(style='List Number')
+            p.clear()
+            _add_formatted_runs_to_paragraph(p, text)
 
         # 普通段落
         elif stripped:
-            text = re.sub(r'\*\*(.*?)\*\*', r'\1', stripped)
-            text = re.sub(r'`(.*?)`', r'\1', text)
-            text = re.sub(r'\[(.*?)\]\(.*?\)', r'\1', text)
-            p = doc.add_paragraph()
-            run = p.add_run(text)
-            _set_run_font(run)
+            _add_formatted_paragraph(doc, stripped)
 
         i += 1
 
     os.makedirs(os.path.dirname(os.path.abspath(docx_path)), exist_ok=True)
     doc.save(docx_path)
+
+
+def _add_formatted_runs_to_paragraph(paragraph, text: str):
+    """
+    向已有段落添加格式化的 run（粗体保留）。
+    用于列表项 —— 列表段落已由 doc.add_paragraph(style='List Bullet') 创建。
+    """
+    token_pattern = re.compile(
+        r'(\*\*(.+?)\*\*)|'   # **bold**
+        r'(`(.+?)`)'           # `code`
+    )
+
+    last_end = 0
+    for match in token_pattern.finditer(text):
+        if match.start() > last_end:
+            normal_text = text[last_end:match.start()]
+            run = paragraph.add_run(normal_text)
+            _set_run_font(run)
+
+        if match.group(1):  # **bold**
+            run = paragraph.add_run(match.group(2))
+            run.bold = True
+            _set_run_font(run)
+        elif match.group(3):  # `code`
+            run = paragraph.add_run(match.group(4))
+            run.font.name = 'Consolas'
+            run.font.size = Pt(9)
+            run.font.color.rgb = RGBColor(60, 60, 60)
+
+        last_end = match.end()
+
+    if last_end < len(text):
+        run = paragraph.add_run(text[last_end:])
+        _set_run_font(run)

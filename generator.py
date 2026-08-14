@@ -1,116 +1,165 @@
-"""报告生成调度器：并行执行 Claude 研究任务，生成 MD + DOCX 文件"""
-import os
+"""企业调研报告生成 CLI：输入公司名，并行生成公司概况 + 行业调研两份 Word 报告"""
+from __future__ import annotations
+
+import argparse
 import asyncio
-from runner import run_claude, ClaudeRunnerError
+import glob
+import os
+import sys
+
+from runner import run_claude
 from converter import convert
 
-PROMPTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'output')
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+PROMPTS_DIR = os.path.join(PROJECT_ROOT, 'prompts')
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, 'output')
+
+
+def _sanitize_filename(name: str) -> str:
+    """清理公司名中的非法文件名字符，生成安全的文件名（最长 60 字）"""
+    for ch in '<>:"/\\|?*':
+        name = name.replace(ch, '')
+    name = name.strip().strip('.')
+    return name[:60]
 
 
 def _load_prompt(filename: str, company: str) -> str:
-    """加载 prompt 模板并替换公司名占位符"""
-    path = os.path.join(PROMPTS_DIR, filename)
-    with open(path, 'r', encoding='utf-8') as f:
+    """加载 prompt 模板、替换 {{COMPANY}} 并追加反 Write 工具指令"""
+    with open(os.path.join(PROMPTS_DIR, filename), 'r', encoding='utf-8') as f:
         template = f.read()
+    template += ('\n\n**重要指令：你必须将完整报告内容直接输出在回复文本中，'
+                 '不要使用任何工具将报告写入文件。所有报告内容必须直接出现在你的最终回复里，不要只输出摘要。**')
     return template.replace('{{COMPANY}}', company)
 
 
-async def _run_with_retry(prompt: str, label: str, timeout: int = 600, max_retries: int = 1) -> str:
+def _snapshot_md_files(out_dir: str) -> set:
+    """记录项目根目录和输出目录下已有的 .md 文件（排除 README.md）"""
+    existing = set()
+    for search_dir in (PROJECT_ROOT, out_dir):
+        for f in glob.glob(os.path.join(search_dir, '*.md')):
+            abspath = os.path.abspath(f)
+            if not abspath.endswith('README.md'):
+                existing.add(abspath)
+    return existing
+
+
+def _find_new_md_files(before: set, out_dir: str) -> set:
+    """返回快照之后新增的 .md 文件（Claude 通过 Write 工具输出）"""
+    return _snapshot_md_files(out_dir) - before
+
+
+def _match_report_file(md_files: set, keywords: list) -> str | None:
+    """按关键词匹配新 .md 文件；无命中则返回最大的新文件（兜底）"""
+    for filepath in md_files:
+        try:
+            with open(filepath, 'r', encoding='utf-8') as f:
+                content = f.read(3000)
+            if any(kw in content for kw in keywords):
+                return filepath
+        except Exception:
+            continue
+    if md_files:
+        try:
+            return max(md_files, key=lambda fp: os.path.getsize(fp))
+        except Exception:
+            return None
+    return None
+
+
+async def _run_with_retry(prompt: str, timeout: int = 600) -> str:
     """运行 Claude 任务，失败后重试一次"""
     last_error = None
-    for attempt in range(max_retries + 1):
+    for attempt in range(2):
         try:
             return await run_claude(prompt, timeout=timeout)
-        except (ClaudeRunnerError, Exception) as e:
+        except Exception as e:
             last_error = e
-            if attempt < max_retries:
+            if attempt == 0:
                 await asyncio.sleep(5)
     raise last_error
 
 
-async def generate_reports(company: str, session_id: str, progress_callback=None) -> dict:
-    """
-    并行生成两份报告，通过 progress_callback 推送进度。
+async def _generate_one(company: str, prompt_file: str, keywords: list,
+                        filename: str, label: str, out_dir: str) -> str:
+    """生成单份报告并保存 docx，返回文件路径"""
+    print(f'正在生成：{label}...')
+    prompt = _load_prompt(prompt_file, company)
+    before = _snapshot_md_files(out_dir)
+    md_content = await _run_with_retry(prompt)
 
-    Args:
-        company: 公司名称
-        session_id: 本次生成的唯一标识
-        progress_callback: async def callback(step: str, message: str, progress: int)
+    # Claude 可能用 Write 工具写出比 stdout 更完整的 .md 文件，优先采用
+    new_files = _find_new_md_files(before, out_dir)
+    matched = _match_report_file(new_files, keywords)
+    if matched:
+        with open(matched, 'r', encoding='utf-8') as f:
+            md_content = f.read()
+        os.remove(matched)
 
-    Returns:
-        {
-            "session_id": str,
-            "company_overview": {"md": str, "docx": str},
-            "industry_report": {"md": str, "docx": str}
-        }
-    """
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    md_path = os.path.join(out_dir, filename + '.md')
+    docx_path = os.path.join(out_dir, filename + '.docx')
+    with open(md_path, 'w', encoding='utf-8') as f:
+        f.write(md_content)
+    convert(md_path, docx_path)
+    os.remove(md_path)
+    return docx_path
 
-    overview_prompt = _load_prompt('company_overview.md', company)
-    industry_prompt = _load_prompt('industry_report.md', company)
 
-    # 文件名使用 session_id 保证唯一性，避免中文路径问题
-    base_name_company = f"company_overview_{session_id}"
-    base_name_industry = f"industry_report_{session_id}"
+async def _run(company: str, out_dir: str) -> int:
+    """并行生成两份报告，支持优雅降级，返回进程退出码"""
+    os.makedirs(out_dir, exist_ok=True)
+    safe = _sanitize_filename(company)
+    base_overview = f'{safe}_公司概况'
+    base_industry = f'{safe}_行业调研'
 
-    async def generate_overview():
-        """生成公司概况"""
-        if progress_callback:
-            await progress_callback('searching', f'正在搜索 {company} 相关信息...', 10)
-        md_content = await _run_with_retry(overview_prompt, '公司概况')
-        if progress_callback:
-            await progress_callback('generating_company', f'公司概况报告已生成', 45)
-
-        md_path = os.path.join(OUTPUT_DIR, f'{base_name_company}.md')
-        docx_path = os.path.join(OUTPUT_DIR, f'{base_name_company}.docx')
-        with open(md_path, 'w', encoding='utf-8') as f:
-            f.write(md_content)
-        convert(md_path, docx_path)
-        return {'md': md_path, 'docx': docx_path}
-
-    async def generate_industry():
-        """生成行业报告"""
-        if progress_callback:
-            await progress_callback('searching_industry', f'正在调研 {company} 所属行业...', 15)
-        md_content = await _run_with_retry(industry_prompt, '行业报告')
-        if progress_callback:
-            await progress_callback('generating_industry', '行业调研报告已生成', 80)
-
-        md_path = os.path.join(OUTPUT_DIR, f'{base_name_industry}.md')
-        docx_path = os.path.join(OUTPUT_DIR, f'{base_name_industry}.docx')
-        with open(md_path, 'w', encoding='utf-8') as f:
-            f.write(md_content)
-        convert(md_path, docx_path)
-        return {'md': md_path, 'docx': docx_path}
-
-    # 并行执行两份报告
-    overview_future = asyncio.ensure_future(generate_overview())
-    industry_future = asyncio.ensure_future(generate_industry())
-
-    overview_result, industry_result = await asyncio.gather(
-        overview_future, industry_future, return_exceptions=True
+    overview, industry = await asyncio.gather(
+        _generate_one(company, 'company_overview.md', ['公司概况', '公司概况报告'],
+                      base_overview, '公司概况报告', out_dir),
+        _generate_one(company, 'industry_report.md', ['行业调研', '行业调研报告'],
+                      base_industry, '行业调研报告', out_dir),
+        return_exceptions=True,
     )
 
-    # 检查结果，支持优雅降级
-    result = {
-        'session_id': session_id,
-        'company_overview': None,
-        'industry_report': None,
-        'errors': [],
-    }
+    errors = []
+    if isinstance(overview, Exception):
+        errors.append(f'公司概况生成失败: {overview}')
+    if isinstance(industry, Exception):
+        errors.append(f'行业报告生成失败: {industry}')
 
-    if isinstance(overview_result, Exception):
-        result['errors'].append(f'公司概况生成失败: {str(overview_result)}')
-    else:
-        result['company_overview'] = overview_result
+    for result in (overview, industry):
+        if isinstance(result, str):
+            print(f'√ 已保存  {result}')
 
-    if isinstance(industry_result, Exception):
-        result['errors'].append(f'行业报告生成失败: {str(industry_result)}')
-    else:
-        result['industry_report'] = industry_result
+    if errors:
+        for e in errors:
+            print(e, file=sys.stderr)
+        if not (isinstance(overview, str) or isinstance(industry, str)):
+            print('两份报告均生成失败。', file=sys.stderr)
+            return 1
+    return 0
 
-    if not result['company_overview'] and not result['industry_report']:
-        raise RuntimeError('两份报告均生成失败: ' + '; '.join(result['errors']))
 
-    return result
+def main():
+    # 控制台编码兜底：遇到无法编码的字符时用 ? 代替，避免整个命令崩溃
+    try:
+        sys.stdout.reconfigure(errors='replace')
+        sys.stderr.reconfigure(errors='replace')
+    except Exception:
+        pass
+
+    parser = argparse.ArgumentParser(description='生成企业调研报告（公司概况 + 行业调研）')
+    parser.add_argument('company', nargs='?', help='公司名称；不传则交互提示')
+    parser.add_argument('--out', default=OUTPUT_DIR, help='输出目录（默认 output/）')
+    args = parser.parse_args()
+
+    company = args.company
+    if not company:
+        company = input('请输入公司名称: ').strip()
+    if not company:
+        parser.error('公司名称不能为空')
+
+    out_dir = os.path.abspath(args.out)
+    sys.exit(asyncio.run(_run(company, out_dir)))
+
+
+if __name__ == '__main__':
+    main()
