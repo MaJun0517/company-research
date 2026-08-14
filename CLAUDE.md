@@ -16,6 +16,9 @@ python generator.py "小米"
 
 # With a custom output directory
 python generator.py "小米" --out D:\报告
+
+# Skip data collection (use claude's own WebSearch only)
+python generator.py "小米" --no-collect
 ```
 
 ## Architecture
@@ -28,6 +31,7 @@ A personal CLI tool: given a company name, it generates two Word reports (compan
 |---|---|
 | `generator.py` | Orchestrator + CLI entry. Loads prompt templates, runs both reports in parallel (`asyncio.gather`), supports graceful degradation, converts to DOCX, saves to `output/`. |
 | `runner.py` | Async subprocess wrapper around `claude -p`. Finds the CLI binary (incl. Windows npm paths), sanitizes prompts, enforces 600s timeout. Raises `ClaudeRunnerError` on failure. |
+| `collector.py` | Data collection layer. Calls anysearch (JSON-RPC, `~/.claude/skills/anysearch`) for search + page extraction, assembles a `facts.md` injected into prompts. Degrades to claude's own WebSearch on any failure. Config via `.env` (see `.env.example`). |
 | `converter.py` | Markdown → Word converter using python-docx. Handles headings (1-4), tables, code blocks, blockquotes, lists, inline formatting. A4 + 微软雅黑. |
 
 ### Prompts
@@ -40,6 +44,8 @@ A personal CLI tool: given a company name, it generates two Word reports (compan
 ### Key design details
 
 **Claude CLI output capture strategy.** `generator.py` snapshots `.md` files in both project root and `output/` before each `claude -p` call, then checks for new files afterward. Claude sometimes writes full reports via the Write tool rather than stdout — the generator prefers these filesystem artifacts when found, falling back to stdout. `_load_prompt` appends an instruction telling Claude to output everything in its reply and not use the Write tool; the snapshot is the safety net in case it ignores that.
+
+**Data collection (facts injection).** Before composing, `generator.py` runs `collector.collect(company, report_type)` in a thread (parallel across the two reports). The resulting `facts.md` — per-section search results + deep page content via anysearch `extract` — is injected into the prompt as authoritative context ("优先基于采集数据撰写，可自行搜索补充"). Facts are persisted to `output/{filename}_调研数据.md`. Any collector failure degrades to plain claude search; `--no-collect` disables it entirely. Note: crawl4ai (Docker, `localhost:11237`) is configured but NOT used in v1 — its markdown output is broken in 0.9.2, so page fetch uses anysearch `extract`.
 
 **Retries & timeouts.** Every Claude call goes through `_run_with_retry` — one retry after a 5s sleep. Each `claude -p` call times out at 600s.
 
