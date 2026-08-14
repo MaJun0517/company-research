@@ -107,22 +107,23 @@ def _search(cfg, query: str, max_results: int = 5) -> list:
     return _parse_search_md(_rpc_text(result))
 
 
-def _crawl(cfg, urls: list) -> dict:
-    """crawl4ai 抓取 URL，返回 {url: markdown}；无 token 或失败返回 {}"""
-    if not cfg.get('CRAWL4AI_API_TOKEN'):
-        return {}
-    req = urllib.request.Request(cfg['CRAWL4AI_URL'] + '/crawl',
-                                 data=json.dumps({'urls': urls, 'priority': 5}).encode('utf-8'),
-                                 headers={'Content-Type': 'application/json',
-                                          'Authorization': f'Bearer {cfg["CRAWL4AI_API_TOKEN"]}'})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = json.loads(resp.read().decode('utf-8'))
+def _extract(cfg, url: str) -> str | None:
+    """anysearch extract 抓取单页为 markdown；失败返回 None"""
+    try:
+        result = _anysearch_call(cfg, 'extract', {'url': url})
+        text = _rpc_text(result).strip()
+        return text[:8000] if text else None
+    except Exception:
+        return None
+
+
+def _fetch_pages(cfg, urls: list) -> dict:
+    """逐个 URL 抓取为 markdown（单个失败不影响其他），返回 {url: markdown}"""
     out = {}
-    for r in data.get('results', []):
-        url = r.get('url', '')
-        md = (r.get('markdown') or r.get('cleaned_html') or '').strip()
-        if url and md:
-            out[url] = md[:8000]
+    for url in urls:
+        md = _extract(cfg, url)
+        if md:
+            out[url] = md
     return out
 
 
@@ -151,17 +152,15 @@ def collect(company: str, report_type: str) -> str | None:
     body = '\n\n'.join(sections)
 
     if crawl_urls:
-        try:
-            crawled = _crawl(cfg, crawl_urls[:5])
-            if crawled:
-                deep = ['## 关键页面全文']
-                for url, md in crawled.items():
-                    deep.append(f'### {url}\n{md}')
-                body += '\n\n' + '\n\n'.join(deep)
-        except Exception as e:
-            body += f'\n\n（页面全文抓取失败: {e}）'
+        crawled = _fetch_pages(cfg, crawl_urls[:5])
+        if crawled:
+            deep = ['## 关键页面全文']
+            for url, md in crawled.items():
+                deep.append(f'### {url}\n{md}')
+            body += '\n\n' + '\n\n'.join(deep)
 
-    if not body.strip():
+    # 无任何真实结果（全查询失败）时视为采集失败，返回 None
+    if not re.search(r'\]\(https?://', body):
         return None
     header = f'# {company} 调研数据（采集时间：{date.today().isoformat()}）\n'
     return header + '\n\n' + body
