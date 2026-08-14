@@ -229,3 +229,40 @@ def collect(company: str, report_type: str) -> str | None:
         return None
     header = f'# {company} 调研数据（采集时间：{date.today().isoformat()}）\n'
     return header + '\n\n' + body
+
+
+def _safe_name(name: str) -> str:
+    """清理文件名中的非法字符（Windows），截断 60 字"""
+    for ch in '<>:"/\\|?*':
+        name = name.replace(ch, '')
+    return name.strip().strip('.')[:60]
+
+
+def write_facts(company: str, report_type: str, out_dir: str = None) -> str | None:
+    """采集并落盘 facts，返回文件路径；无结果返回 None"""
+    facts = collect(company, report_type)
+    if not facts:
+        return None
+    out_dir = out_dir or os.path.join(PROJECT_ROOT, 'output')
+    os.makedirs(out_dir, exist_ok=True)
+    label = '公司概况' if report_type == 'company_overview' else '行业调研'
+    path = os.path.join(out_dir, f'{_safe_name(company)}_{label}_调研数据.md')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(facts)
+    return path
+
+
+if __name__ == '__main__':
+    import sys
+    # 用法: python collector.py "公司名" [company_overview|industry_report]
+    if len(sys.argv) < 2:
+        print('用法: python collector.py "公司名" [company_overview|industry_report]', file=sys.stderr)
+        sys.exit(1)
+    company = sys.argv[1]
+    report_type = sys.argv[2] if len(sys.argv) > 2 else 'company_overview'
+    path = write_facts(company, report_type)
+    if path:
+        print(f'facts 已写入: {path}')
+    else:
+        print(f'采集失败（{company} / {report_type}）：无有效结果', file=sys.stderr)
+        sys.exit(1)

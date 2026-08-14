@@ -2,62 +2,51 @@
 
 > 输入公司名称，一键生成企业调研报告（公司概况 + 行业分析），Word 文档直接可用。
 
-Powered by Claude Code CLI.
+## 使用方式（推荐：skill）
 
-## Quick Start
+在 Claude Code 会话中输入 `/company-research`，提供公司名。skill 会在**会话内**完成：
+
+1. **采集**：调用本仓库 `collector.py`（anysearch 搜索 + crawl4ai 深抓）→ facts.md
+2. **撰写**：按 `prompts/` 模板写报告（摘要 → 正文 → 综合评估/结论）
+3. **制作**：`converter.py` 转 Word（封面 / 目录 / 页码 / 页眉 / 表格 / 链接域名化）
+
+产出两份 `.docx` 到 `output/`：`<公司名>_公司概况.docx`、`<公司名>_行业调研.docx`。
+
+## 手动使用
 
 ```bash
-pip install -r requirements.txt
-python generator.py "小米"
+# 1. 采集事实
+python collector.py "小米" company_overview
+python collector.py "小米" industry_report
+
+# 2. 按 prompts/ 模板撰写 markdown 到 output/（一级标题 # 小米 公司概况 等）
+
+# 3. 转 Word
+python -c "from converter import convert; convert('output/小米_公司概况.md', 'output/小米_公司概况.docx')"
+python -c "from converter import convert; convert('output/小米_行业调研.md', 'output/小米_行业调研.docx')"
 ```
 
-生成的 `.docx` 在 `output/` 目录：`小米_公司概况.docx`、`小米_行业调研.docx`（微软雅黑，A4，可直接编辑打印）。
+## 依赖
 
-## CLI
+- **Python 3.10+**、`python-docx`（`pip install -r requirements.txt`）
+- **anysearch**：`~/.claude/skills/anysearch/`（含 API key，自动复用）
+- **crawl4ai**：Docker 容器 `tender-crawl4ai`（`localhost:11237`），token 写入 `.env`（见 `.env.example`）
 
-```bash
-python generator.py "小米"               # 生成两份报告到 output/
-python generator.py                      # 交互输入公司名
-python generator.py "小米" --out D:\报告  # 自定义输出目录
-```
-
-- 两份报告并行生成（通常 3-8 分钟）
-- 一份失败时另一份仍会保存
-- 重复生成同一家公司会覆盖旧文件
-
-## Prerequisites
-
-- **Python 3.10+**
-- **Claude Code CLI**（`npm install -g @anthropic-ai/claude-code`）
-- **API Key** 已配置在 `~/.claude/settings.json`（`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，及 `permissions.allow` 里的 `WebSearch` / `WebFetch` / `Write` / `Read`）
-
-## Customizing Reports
-
-编辑 `prompts/` 目录中的模板：
-
-- `company_overview.md` — 公司概况 prompt
-- `industry_report.md` — 行业调研报告 prompt
-
-`{{COMPANY}}` 占位符会在运行时替换为用户输入。
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| AI Engine | Claude Code CLI (`claude -p`) |
-| Document Generation | python-docx |
-| Runtime | Python 3.10+ |
-
-## Project Structure
+## 结构
 
 ```
 company-research/
-├── generator.py      # CLI 入口 + 报告编排
-├── runner.py         # Claude CLI 子进程封装
-├── converter.py      # Markdown → Word 转换
-├── prompts/          # Prompt 模板
-└── output/           # 生成的报告
+├── collector.py      # 数据采集（anysearch + crawl4ai → facts.md）
+├── converter.py      # Markdown → Word
+├── prompts/          # 报告模板（company_overview.md / industry_report.md）
+├── output/           # 生成的报告与调研数据
+└── .env.example      # 采集配置模板（复制为 .env）
 ```
+
+## 说明
+
+- 报告生成**不走 `claude -p` 子进程**——由 company-research skill 在会话内完成
+- 报告结构：封面 → 目录（Word 中按 F9 刷新）→ 摘要 → 正文 → 综合评估/结论
 
 ## License
 

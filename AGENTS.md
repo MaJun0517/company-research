@@ -2,43 +2,34 @@
 
 ## Project Structure
 
-A personal CLI tool that generates Word research reports through the Claude Code CLI.
+Data collection and document production for the company-research skill (report generation happens in-conversation, no `claude -p` subprocess).
 
-- `generator.py` - CLI entry point and report orchestration (parallel, graceful degradation).
-- `runner.py` - Async wrapper around `claude -p`.
-- `converter.py` - Markdown to `.docx` conversion.
-- `prompts/` - Markdown prompt templates (`company_overview.md`, `industry_report.md`).
-- `output/` - Generated reports; contents are ignored except `.gitkeep`.
+- `collector.py` - Data collection: anysearch search + crawl4ai deep fetch, assembles facts.md. CLI: `python collector.py "公司" <report_type>`.
+- `converter.py` - Markdown to `.docx` conversion (cover, TOC field, page numbers/header, tables, nested lists, heading styles).
+- `prompts/` - Report templates (`company_overview.md`, `industry_report.md`), `{{COMPANY}}` placeholder.
+- `output/` - Generated facts and reports; contents are ignored except `.gitkeep`.
 
 ## Commands
 
-Set up and run the project locally:
-
 ```bash
 python -m venv .venv
-.venv\Scripts\activate        # Windows: .venv\Scripts\activate
+.venv\Scripts\activate
 pip install -r requirements.txt
-python generator.py "小米"     # Generate both reports into output/
-python generator.py           # Interactive company-name prompt
+python collector.py "小米" company_overview     # collect facts for a report type
+python collector.py "小米" industry_report
+# convert markdown (in output/) to docx:
+python -c "from converter import convert; convert('output/小米_公司概况.md', 'output/小米_公司概况.docx')"
 ```
 
 ## Coding Style
 
-Target Python 3.10+. Follow PEP 8 with 4-space indentation, UTF-8 source files, `snake_case` functions and variables, `PascalCase` classes, and `UPPER_CASE` module constants. Match surrounding style, including type hints where present; no formatter or linter is configured.
+Target Python 3.10+. PEP 8, 4-space indentation, UTF-8 source files, `snake_case` functions, `UPPER_CASE` constants. No formatter or linter configured.
 
 ## Commit Guidelines
 
-Use conventional commit messages, as shown in the existing history:
-
-```text
-feat: add report generator
-fix: use global settings.json permissions
-docs: add README
-refactor: remove web server layer
-```
-
-Do not commit API keys, generated reports, virtual environments, or local environment files.
+Conventional commit messages. Do not commit API keys, generated reports, virtual environments, `.env`, or local environment files.
 
 ## Security and Configuration
 
-API credentials are read from `~/.claude/settings.json` outside the repository. Never add credentials, tokens, or provider-specific configuration to tracked files.
+- API credentials live in `~/.claude/settings.json` and `~/.claude/skills/anysearch/.env` (outside the repo); `CRAWL4AI_API_TOKEN` goes in the gitignored `.env`.
+- Never add credentials to tracked files.
