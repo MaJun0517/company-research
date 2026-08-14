@@ -9,6 +9,7 @@ import sys
 
 from runner import run_claude
 from converter import convert
+from collector import collect
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 PROMPTS_DIR = os.path.join(PROJECT_ROOT, 'prompts')
@@ -23,13 +24,19 @@ def _sanitize_filename(name: str) -> str:
     return name[:60]
 
 
-def _load_prompt(filename: str, company: str) -> str:
-    """加载 prompt 模板、替换 {{COMPANY}} 并追加反 Write 工具指令"""
+def _load_prompt(filename: str, company: str, facts: str | None = None) -> str:
+    """加载 prompt 模板、替换 {{COMPANY}}、注入采集 facts、追加反 Write 工具指令"""
     with open(os.path.join(PROMPTS_DIR, filename), 'r', encoding='utf-8') as f:
         template = f.read()
-    template += ('\n\n**重要指令：你必须将完整报告内容直接输出在回复文本中，'
-                 '不要使用任何工具将报告写入文件。所有报告内容必须直接出现在你的最终回复里，不要只输出摘要。**')
-    return template.replace('{{COMPANY}}', company)
+    prompt = template.replace('{{COMPANY}}', company)
+    if facts:
+        prompt += (f'\n\n以下是已采集的 {company} 调研数据（含来源）。请优先基于这些数据撰写报告，'
+                   f'逐项引用并保留来源链接；数据不足的章节可自行联网搜索补充。'
+                   f'请勿编造采集数据中未包含的具体数字。\n\n'
+                   f'=== 调研数据开始 ===\n{facts}\n=== 调研数据结束 ===')
+    prompt += ('\n\n**重要指令：你必须将完整报告内容直接输出在回复文本中，'
+               '不要使用任何工具将报告写入文件。所有报告内容必须直接出现在你的最终回复里，不要只输出摘要。**')
+    return prompt
 
 
 def _snapshot_md_files(out_dir: str) -> set:
@@ -80,10 +87,22 @@ async def _run_with_retry(prompt: str, timeout: int = 600) -> str:
 
 
 async def _generate_one(company: str, prompt_file: str, keywords: list,
-                        filename: str, label: str, out_dir: str) -> str:
+                        filename: str, label: str, out_dir: str,
+                        report_type: str, no_collect: bool = False) -> str:
     """生成单份报告并保存 docx，返回文件路径"""
     print(f'正在生成：{label}...')
-    prompt = _load_prompt(prompt_file, company)
+    facts = None
+    if not no_collect:
+        try:
+            facts = await asyncio.to_thread(collect, company, report_type)
+            if facts:
+                facts_path = os.path.join(out_dir, filename + '_调研数据.md')
+                with open(facts_path, 'w', encoding='utf-8') as f:
+                    f.write(facts)
+        except Exception as e:
+            print(f'（采集跳过，使用 claude 自带搜索: {e}）', file=sys.stderr)
+
+    prompt = _load_prompt(prompt_file, company, facts)
     before = _snapshot_md_files(out_dir)
     md_content = await _run_with_retry(prompt)
 
@@ -104,7 +123,7 @@ async def _generate_one(company: str, prompt_file: str, keywords: list,
     return docx_path
 
 
-async def _run(company: str, out_dir: str) -> int:
+async def _run(company: str, out_dir: str, no_collect: bool = False) -> int:
     """并行生成两份报告，支持优雅降级，返回进程退出码"""
     os.makedirs(out_dir, exist_ok=True)
     safe = _sanitize_filename(company)
@@ -113,9 +132,9 @@ async def _run(company: str, out_dir: str) -> int:
 
     overview, industry = await asyncio.gather(
         _generate_one(company, 'company_overview.md', ['公司概况', '公司概况报告'],
-                      base_overview, '公司概况报告', out_dir),
+                      base_overview, '公司概况报告', out_dir, 'company_overview', no_collect),
         _generate_one(company, 'industry_report.md', ['行业调研', '行业调研报告'],
-                      base_industry, '行业调研报告', out_dir),
+                      base_industry, '行业调研报告', out_dir, 'industry_report', no_collect),
         return_exceptions=True,
     )
 
@@ -149,6 +168,7 @@ def main():
     parser = argparse.ArgumentParser(description='生成企业调研报告（公司概况 + 行业调研）')
     parser.add_argument('company', nargs='?', help='公司名称；不传则交互提示')
     parser.add_argument('--out', default=OUTPUT_DIR, help='输出目录（默认 output/）')
+    parser.add_argument('--no-collect', action='store_true', help='跳过数据采集（用 claude 自带搜索）')
     args = parser.parse_args()
 
     company = args.company
@@ -158,7 +178,7 @@ def main():
         parser.error('公司名称不能为空')
 
     out_dir = os.path.abspath(args.out)
-    sys.exit(asyncio.run(_run(company, out_dir)))
+    sys.exit(asyncio.run(_run(company, out_dir, args.no_collect)))
 
 
 if __name__ == '__main__':
