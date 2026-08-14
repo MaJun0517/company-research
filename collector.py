@@ -115,6 +115,35 @@ def _search(cfg, query: str, max_results: int = 5) -> list:
     return _parse_search_md(_rpc_text(result))
 
 
+def _parse_pdf(cfg, url: str) -> str | None:
+    """下载 PDF 并用 markitdown 解析为 markdown；失败返回 None"""
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = resp.read()
+        if not data:
+            return None
+        import tempfile
+        tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+        tmp.write(data)
+        tmp.close()
+        try:
+            from markitdown import MarkItDown
+            result = MarkItDown().convert(tmp.name)
+            text = (result.text_content or '').strip()
+        finally:
+            os.unlink(tmp.name)
+        # 年报类 PDF 内容量大，提高上限以覆盖主要会计数据表（约前 2 万字符）
+        return text[:20000] if text else None
+    except Exception:
+        return None
+
+
+def _is_pdf_url(url: str) -> bool:
+    """判断 URL 是否为 PDF（路径含 .pdf 或 content-type 为 pdf 的常见形式）"""
+    return bool(re.search(r'\.pdf([?#]|$)', url, re.IGNORECASE))
+
+
 def _crawl4ai_md(cfg, url: str) -> str | None:
     """crawl4ai /md 端点：url -> markdown；无 token、空壳或失败返回 None"""
     if not cfg.get('CRAWL4AI_API_TOKEN'):
@@ -133,7 +162,11 @@ def _crawl4ai_md(cfg, url: str) -> str | None:
 
 
 def _extract(cfg, url: str) -> str | None:
-    """抓取单页为 markdown。优先 crawl4ai /md（JS 渲染），失败回退 anysearch extract。"""
+    """抓取单页为 markdown。PDF 走 markitdown；否则 crawl4ai /md（JS 渲染），失败回退 anysearch extract。"""
+    if _is_pdf_url(url):
+        md = _parse_pdf(cfg, url)
+        if md:
+            return md
     md = _crawl4ai_md(cfg, url)
     if md:
         return md[:8000]
