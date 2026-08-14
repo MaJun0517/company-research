@@ -155,6 +155,43 @@ def _fetch_pages(cfg, urls: list) -> dict:
     return out
 
 
+GAP_THRESHOLD = 3    # 章节来源链接 < 3 视为缺口
+MAX_SUPPLEMENTS = 2  # 每份报告最多补充章节数
+
+
+def detect_gaps(facts: str, report_type: str) -> list[tuple[str, str]]:
+    """解析 facts，返回缺口章节 [(章节名, 该章节首个查询模板)]"""
+    if not facts:
+        return []
+    valid = {sname for sname, _ in COLLECTION_SPEC.get(report_type, [])}
+    gaps = []
+    for block in re.split(r'\n(?=###\s)', facts):
+        m = re.match(r'###\s+(\S.*?)\n', block)
+        if not m:
+            continue
+        section = m.group(1).strip()
+        if section not in valid:  # 跳过深抓/全文等非采集章节
+            continue
+        if len(re.findall(r'\]\(https?://', block)) < GAP_THRESHOLD:
+            for sname, queries in COLLECTION_SPEC.get(report_type, []):
+                if sname == section and queries:
+                    gaps.append((section, queries[0][0]))
+                    break
+    return gaps
+
+
+def supplement_section(facts: str, section: str, block: str) -> str:
+    """把补充块插入指定章节末尾（不覆盖原内容），返回新 facts"""
+    marker = f'### {section}\n'
+    idx = facts.find(marker)
+    if idx == -1:
+        return facts + '\n' + block
+    end = facts.find('\n### ', idx + len(marker))
+    if end == -1:
+        end = len(facts)
+    return facts[:end] + '\n' + block + facts[end:]
+
+
 def collect(company: str, report_type: str) -> str | None:
     """采集指定报告类型的数据，返回 facts markdown；失败返回 None"""
     spec = COLLECTION_SPEC.get(report_type)

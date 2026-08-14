@@ -9,7 +9,7 @@ import sys
 
 from runner import run_claude
 from converter import convert
-from collector import collect
+from collector import collect, detect_gaps, supplement_section, MAX_SUPPLEMENTS
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 PROMPTS_DIR = os.path.join(PROJECT_ROOT, 'prompts')
@@ -96,6 +96,7 @@ async def _generate_one(company: str, prompt_file: str, keywords: list,
         try:
             facts = await asyncio.to_thread(collect, company, report_type)
             if facts:
+                facts = await _supplement_gaps(company, report_type, facts)
                 facts_path = os.path.join(out_dir, filename + '_调研数据.md')
                 with open(facts_path, 'w', encoding='utf-8') as f:
                     f.write(facts)
@@ -121,6 +122,22 @@ async def _generate_one(company: str, prompt_file: str, keywords: list,
     convert(md_path, docx_path)
     os.remove(md_path)
     return docx_path
+
+
+async def _supplement_gaps(company: str, report_type: str, facts: str) -> str:
+    """对结果单薄的章节补一轮 WebSearch，返回补充后的 facts；失败不中断"""
+    for section, q_template in detect_gaps(facts, report_type)[:MAX_SUPPLEMENTS]:
+        try:
+            query = q_template.replace('{company}', company)
+            prompt = (f'仅使用 WebSearch 工具搜索以下内容，返回前 5 条最相关结果的'
+                      f'【标题】【URL】【一句话摘要】，不要撰写报告正文，不要使用任何其他工具：{query}')
+            text = await run_claude(prompt, timeout=90)
+            if text.strip():
+                facts = supplement_section(facts, section,
+                                           f'#### 补充搜索（WebSearch）：{query}\n{text}')
+        except Exception:
+            pass  # 补充失败不中断
+    return facts
 
 
 async def _run(company: str, out_dir: str, no_collect: bool = False) -> int:
