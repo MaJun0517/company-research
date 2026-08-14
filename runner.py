@@ -54,14 +54,16 @@ async def run_claude(prompt: str, timeout: int = 600) -> str:
     claude_bin = _find_claude()
 
     try:
+        # prompt 经 stdin 传入（UTF-8），避免 Windows 命令行 8191 字符上限
         proc = await asyncio.create_subprocess_exec(
-            claude_bin, '-p', prompt,
+            claude_bin, '-p',
             '--output-format', 'text',
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(
-            proc.communicate(), timeout=timeout
+            proc.communicate(prompt.encode('utf-8')), timeout=timeout
         )
     except asyncio.TimeoutError:
         raise ClaudeRunnerError(
