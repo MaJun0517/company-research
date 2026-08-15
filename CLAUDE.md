@@ -34,7 +34,7 @@ python -c "from converter import convert; convert('output/小米_公司概况.md
 | 模块 | 角色 |
 |---|---|
 | `collector.py` | 数据采集。anysearch JSON-RPC 搜索 + crawl4ai `/md` 深抓 + **markitdown PDF 解析**（年报/审计报告），组装 facts.md。`python collector.py "公司" <report_type>` 落盘到 `output/`。配置经 `.env`。 |
-| `converter.py` | Markdown → Word。封面、Word 目录域（**缓存章节列表，打开即可见**，F9 刷新页码）、正文页码 + 页眉、差异化表格列宽、嵌套列表、标题专业化、链接渲染为"文字 (域名)"。A4 + 微软雅黑。 |
+| `converter.py` | Markdown → Word。封面（文档类型标识+标题+日期）、Word 目录域（**缓存章节列表，打开即可见**，F9 刷新页码）、正文页码 + 页眉、差异化表格列宽、嵌套列表、标题专业化（自动中文序号）、链接渲染为"文字 (域名)"。A4 + 宋体正文/黑体标题，12pt 1.5 倍行距、首行缩进 2 字符。 |
 
 ## Prompts
 

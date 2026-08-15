@@ -12,31 +12,36 @@ from docx.oxml.ns import qn
 
 
 def _style_document(doc):
-    """设置默认样式：微软雅黑 10.5pt"""
+    """默认样式：宋体正文(中文) + Times New Roman(西文)，12pt，1.5 倍行距"""
     style = doc.styles['Normal']
     font = style.font
-    font.name = '微软雅黑'
-    font.size = Pt(10.5)
-    style.element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+    font.name = 'Times New Roman'
+    font.size = Pt(12)
+    style.element.rPr.rFonts.set(qn('w:eastAsia'), '宋体')
+    style.paragraph_format.line_spacing = 1.5
 
 
-def _set_page_margins(doc):
+def _set_page_setup(doc):
     """A4 纸张，2.5cm 页边距"""
     for section in doc.sections:
+        section.page_width = Cm(21.0)
+        section.page_height = Cm(29.7)
         section.top_margin = Cm(2.5)
         section.bottom_margin = Cm(2.5)
         section.left_margin = Cm(2.5)
         section.right_margin = Cm(2.5)
 
 
-def _add_run_to_cell(cell, text, bold=False, size=9):
-    """向表格单元格添加格式化文本"""
+def _add_run_to_cell(cell, text, bold=False, size=10.5, header=False):
+    """向表格单元格添加格式化文本（表头黑体，正文宋体，单倍行距）"""
     cell.text = ''
-    run = cell.paragraphs[0].add_run(text)
+    p = cell.paragraphs[0]
+    p.paragraph_format.line_spacing = 1.0
+    run = p.add_run(text)
     run.bold = bold
     run.font.size = Pt(size)
-    run.font.name = '微软雅黑'
-    run._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+    run.font.name = 'Times New Roman'
+    run._element.rPr.rFonts.set(qn('w:eastAsia'), '黑体' if header else '宋体')
 
 
 def _is_table_separator(line: str) -> bool:
@@ -72,12 +77,25 @@ def _parse_table(lines):
     return headers, rows
 
 
-def _set_run_font(run, font_name='微软雅黑', size=None):
-    """统一设置 run 的中英文字体"""
-    run.font.name = font_name
-    run._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+def _set_run_font(run, size=None, east='宋体', west='Times New Roman', bold=None):
+    """统一设置 run 的中英文字体（中文 eastAsia / 西文 ascii·hAnsi）"""
+    run.font.name = west
+    run._element.rPr.rFonts.set(qn('w:eastAsia'), east)
     if size:
         run.font.size = Pt(size)
+    if bold is not None:
+        run.bold = bold
+
+
+def _set_first_line_indent(paragraph):
+    """首行缩进 2 字符（firstLineChars=200，随字号自适应）"""
+    pPr = paragraph._p.get_or_add_pPr()
+    ind = pPr.find(qn('w:ind'))
+    if ind is None:
+        ind = OxmlElement('w:ind')
+        pPr.append(ind)
+    ind.set(qn('w:firstLineChars'), '200')
+    ind.set(qn('w:firstLine'), '480')
 
 
 def _link_to_domain(text: str) -> str:
@@ -95,16 +113,17 @@ def _link_to_domain(text: str) -> str:
 
 
 def _style_headings(doc):
-    """标题专业化：Heading 1-6 微软雅黑、黑色、加粗、字号分级"""
-    sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 11}
+    """标题专业化：黑体、藏青、加粗、字号分级，无首行缩进"""
+    sizes = {1: 18, 2: 16, 3: 14, 4: 13, 5: 12, 6: 12}
     for level, size in sizes.items():
         style = doc.styles[f'Heading {level}']
         font = style.font
-        font.name = '微软雅黑'
+        font.name = 'Times New Roman'
         font.size = Pt(size)
         font.bold = True
-        font.color.rgb = RGBColor(0, 0, 0)
-        style.element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+        font.color.rgb = RGBColor(31, 78, 121)
+        style.element.rPr.rFonts.set(qn('w:eastAsia'), '黑体')
+        style.paragraph_format.first_line_indent = Cm(0)
 
 
 def _set_update_fields(doc):
@@ -144,6 +163,8 @@ def _add_formatted_paragraph(doc, text: str, style=None, bold_pattern=True, pres
     - code_pattern: 是否解析 `代码`
     """
     p = doc.add_paragraph(style=style) if style else doc.add_paragraph()
+    if style is None:
+        _set_first_line_indent(p)
 
     if not text:
         return p
@@ -201,15 +222,24 @@ def _extract_title(lines):
 
 
 def _add_cover(doc, title):
-    """封面：居中大标题 + 调研日期"""
+    """封面：文档类型标识 + 居中大标题 + 调研日期"""
     today = date.today().strftime('%Y年%m月%d日')
-    for _ in range(4):
+    for _ in range(3):
         doc.add_paragraph()
+    # 文档类型标识
+    p0 = doc.add_paragraph()
+    p0.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run0 = p0.add_run('企业调研报告')
+    _set_run_font(run0, size=14, east='黑体', bold=True)
+    run0.font.color.rgb = RGBColor(31, 78, 121)
+    doc.add_paragraph()
+    # 主标题
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = p.add_run(title)
-    _set_run_font(run, size=22)
-    run.bold = True
+    _set_run_font(run, size=22, east='黑体', bold=True)
+    doc.add_paragraph()
+    # 调研日期
     p2 = doc.add_paragraph()
     p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run2 = p2.add_run(f'调研日期：{today}')
@@ -227,13 +257,44 @@ def _collect_headings(lines):
     return headings
 
 
+def _cn_num(n: int) -> str:
+    """阿拉伯数字 1-99 → 中文数字（一、二、…、十、十一…）"""
+    digits = '零一二三四五六七八九'
+    if n <= 10:
+        return '十' if n == 10 else digits[n]
+    if n < 20:
+        return '十' + digits[n % 10]
+    if n < 100:
+        tens, ones = n // 10, n % 10
+        return digits[tens] + '十' + (digits[ones] if ones else '')
+    return str(n)
+
+
+def _heading_prefix(level: int, counters: list, min_level: int) -> str:
+    """按相对层级返回标题序号前缀（一、/（一）/ 1. /（1））"""
+    counters[level - 1] += 1
+    for l in range(level, len(counters)):
+        counters[l] = 0
+    n = counters[level - 1]
+    rel = level - min_level
+    if rel == 0:
+        return f'{_cn_num(n)}、'
+    if rel == 1:
+        return f'（{_cn_num(n)}）'
+    if rel == 2:
+        return f'{n}. '
+    if rel == 3:
+        return f'（{n}）'
+    return ''
+
+
 def _add_toc(doc, headings):
     """目录页：标题 + Word TOC 域。域结果缓存章节列表（打开即可见），F9 可刷新页码。"""
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = p.add_run('目录')
-    _set_run_font(run, size=16)
-    run.bold = True
+    _set_run_font(run, size=16, east='黑体', bold=True)
+    run.font.color.rgb = RGBColor(31, 78, 121)
     # TOC 域：begin + instr + separate
     toc_p = doc.add_paragraph()
     r = toc_p.add_run()._r
@@ -300,6 +361,16 @@ def _setup_body_section(doc, header_text):
     hp.alignment = WD_ALIGN_PARAGRAPH.CENTER
     run = hp.add_run(header_text)
     _set_run_font(run, size=9)
+    # 页眉底部深蓝细分隔线（0.5pt）
+    pPr = hp._p.get_or_add_pPr()
+    pBdr = OxmlElement('w:pBdr')
+    bottom = OxmlElement('w:bottom')
+    bottom.set(qn('w:val'), 'single')
+    bottom.set(qn('w:sz'), '4')
+    bottom.set(qn('w:space'), '4')
+    bottom.set(qn('w:color'), '1F4E79')
+    pBdr.append(bottom)
+    pPr.append(pBdr)
     # 页脚：第 X 页
     footer = section.footer
     footer.is_linked_to_previous = False
@@ -330,13 +401,16 @@ def convert(md_path: str, docx_path: str):
     _style_document(doc)
     _style_headings(doc)
     _set_update_fields(doc)
-    _set_page_margins(doc)
+    _set_page_setup(doc)
 
     lines = content.split('\n')
     title, lines = _extract_title(lines)
+    headings = _collect_headings(lines)
+    min_level = min((l for l, _ in headings), default=1)
+    heading_counters = [0] * 6
     if title:
         _add_cover(doc, title)
-        _add_toc(doc, _collect_headings(lines))
+        _add_toc(doc, headings)
         today = date.today().strftime('%Y年%m月%d日')
         _setup_body_section(doc, f'{title} · 调研日期：{today}')
 
@@ -384,7 +458,7 @@ def convert(md_path: str, docx_path: str):
                 table.alignment = WD_TABLE_ALIGNMENT.CENTER
                 _set_table_widths(table, headers, rows)  # 按内容启发式设列宽
                 for ci, h in enumerate(headers):
-                    _add_run_to_cell(table.rows[0].cells[ci], h, bold=True)
+                    _add_run_to_cell(table.rows[0].cells[ci], h, bold=True, header=True)
                 _repeat_header_row(table.rows[0])  # 表头跨页重复
                 for ri, row in enumerate(rows):
                     for ci, val in enumerate(row):
@@ -399,7 +473,8 @@ def convert(md_path: str, docx_path: str):
         heading_match = re.match(r'^(#{1,6})\s+(.+)', stripped)
         if heading_match:
             level = len(heading_match.group(1))
-            doc.add_heading(heading_match.group(2), level=level)
+            prefix = _heading_prefix(level, heading_counters, min_level)
+            doc.add_heading(prefix + heading_match.group(2), level=level)
 
         # 引用
         elif stripped.startswith('> '):
