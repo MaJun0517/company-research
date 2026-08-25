@@ -29,3 +29,9 @@ Thumbs.db
 
 # Environment
 .env
+
+# Collector cache
+.cache/
+
+# Working files (facts / report md)
+.work/

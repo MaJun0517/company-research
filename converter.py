@@ -33,15 +33,38 @@ def _set_page_setup(doc):
 
 
 def _add_run_to_cell(cell, text, bold=False, size=10.5, header=False):
-    """向表格单元格添加格式化文本（表头黑体，正文宋体，单倍行距）"""
+    """向表格单元格添加格式化文本（表头黑体，正文宋体，单倍行距）。
+
+    解析行内 markdown：**粗体** / *斜体* / `代码` / [文字](链接)，
+    避免 `**小米**` 等标记原样落进 Word 表格。
+    """
     cell.text = ''
     p = cell.paragraphs[0]
     p.paragraph_format.line_spacing = 1.0
-    run = p.add_run(text)
-    run.bold = bold
-    run.font.size = Pt(size)
-    run.font.name = 'Times New Roman'
-    run._element.rPr.rFonts.set(qn('w:eastAsia'), '黑体' if header else '宋体')
+    token_re = re.compile(r'(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))')
+    for part in token_re.split(text):
+        if not part:
+            continue
+        run_bold = bold
+        run_italic = False
+        run_text = part
+        if part.startswith('**') and part.endswith('**') and len(part) > 4:
+            run_text = part[2:-2]
+            run_bold = True
+        elif part.startswith('*') and part.endswith('*') and len(part) > 2:
+            run_text = part[1:-1]
+            run_italic = True
+        elif part.startswith('`') and part.endswith('`'):
+            run_text = part[1:-1]
+        elif part.startswith('[') and '](' in part:
+            m = re.match(r'\[([^\]]*)\]\([^)]*\)', part)
+            run_text = m.group(1) if m else part
+        run = p.add_run(run_text)
+        run.bold = run_bold
+        run.italic = run_italic
+        run.font.size = Pt(size)
+        run.font.name = 'Times New Roman'
+        run._element.rPr.rFonts.set(qn('w:eastAsia'), '黑体' if header else '宋体')
 
 
 def _is_table_separator(line: str) -> bool:
@@ -474,7 +497,10 @@ def convert(md_path: str, docx_path: str):
         if heading_match:
             level = len(heading_match.group(1))
             prefix = _heading_prefix(level, heading_counters, min_level)
-            doc.add_heading(prefix + heading_match.group(2), level=level)
+            # 去掉标题手写序号（"1. 标题"→"标题"），避免与自动中文序号叠加成"一、1. 标题"
+            # 要求标点后必须有空格，避免误伤 "2.1 产业链" 这类小数标题
+            heading_text = re.sub(r'^\d+\s*[.、)]\s+', '', heading_match.group(2))
+            doc.add_heading(prefix + heading_text, level=level)
 
         # 引用
         elif stripped.startswith('> '):

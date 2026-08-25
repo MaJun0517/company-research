@@ -1,6 +1,6 @@
 ---
 name: company-research
-description: 企业调研报告生成器（公司概况 + 行业分析 Word 文档）。仅通过 /company-research 显式调用，不自动触发。在本会话内完成调研、撰写与 Word 生成。
+description: 行业调研报告生成器（公司概况内容融入行业章节，单份 Word 文档）。仅通过 /company-research 显式调用，不自动触发。在本会话内完成调研、撰写与 Word 生成。
 ---
 
 # company-research（企业调研报告生成）
@@ -16,37 +16,38 @@ description: 企业调研报告生成器（公司概况 + 行业分析 Word 文�
 在仓库目录 `C:\Users\Ma191\Desktop\company-research` 执行：
 
 ```bash
-python collector.py "<公司名>" company_overview
 python collector.py "<公司名>" industry_report
 ```
 
-生成 `output/<公司名>_公司概况_调研数据.md` 和 `output/<公司名>_行业调研_调研数据.md`（anysearch + crawl4ai + markitdown PDF 解析采集的事实与来源）。
+生成 `.work/<公司名>_行业调研_调研数据.md` 和 `.json`（中间产物，不进 `output/`；anysearch + crawl4ai + markitdown PDF + firecrawl 结构化抽取采集的事实与来源）。行业采集已包含公司特定查询（财务/份额/风险/战略），一次采集覆盖行业 + 公司概况数据。
 
 若采集失败（无 facts 文件或命令报错），直接跳到第 3 步，用你自己的 WebSearch / WebFetch 调研补充。
 
 ### 2. 读取 facts
-读取两份 facts 文件，作为撰写的权威数据源。
+读取行业调研 facts（md + json 里的结构化数据），作为撰写的权威数据源。
 
 ### 3. 撰写报告 markdown
-依据 `prompts/company_overview.md` 和 `prompts/industry_report.md` 的结构要求，撰写两份报告：
+依据 `prompts/industry_report.md` 的结构要求，撰写一份行业调研报告（**公司概况内容融入行业章节，不单独成章**）：
 
-- `output/<公司名>_公司概况.md`
-- `output/<公司名>_行业调研.md`
+- `.work/<公司名>_行业调研.md`（中间产物）
 
 要求：
-- 开头用 `# <公司名> 公司概况` / `# <公司名> 所属行业调研报告` 作为一级标题
+- 开头用 `# <公司名> 所属行业调研报告` 作为一级标题
 - 优先采用 facts 中的数据与来源；数据不足的章节可自行用 WebSearch / WebFetch 补充
-- 按模板结构：报告摘要 → 章节正文 → 综合评估 / 结论
+- 按模板结构：报告摘要 → 章节正文 → 发展趋势与展望（含综合评估）
 - 关键数据标注报告期，来源保留 URL
 
-### 4. 转换为 Word
+### 4. 转换为 Word（唯一交付产物）
 ```bash
-python -c "from converter import convert; convert('output/<公司名>_公司概况.md', 'output/<公司名>_公司概况.docx')"
-python -c "from converter import convert; convert('output/<公司名>_行业调研.md', 'output/<公司名>_行业调研.docx')"
+python -c "from converter import convert; convert('.work/<公司名>_行业调研.md', 'output/<公司名>_行业调研.docx')"
 ```
 
-### 5. 汇报
-向用户汇报两份 `.docx` 的完整路径，并询问是否用 `explorer.exe "C:\Users\Ma191\Desktop\company-research\output"` 打开。
+### 5. 清理中间产物 + 汇报
+转换成功后删除 `.work/` 下该公司的中间产物（facts、报告 md），`output/` 只保留最终 `.docx`：
+```bash
+python -c "from collector import clean_work; clean_work('<公司名>', 'industry_report')"
+```
+向用户汇报 `.docx` 的完整路径，并询问是否用 `explorer.exe "C:\Users\Ma191\Desktop\company-research\output"` 打开。
 
 ## 错误处理
 - 采集失败 → 用 WebSearch / WebFetch 自行调研后继续

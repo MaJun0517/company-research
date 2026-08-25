@@ -1,0 +1,68 @@
+"""共享 HTTP：JSON 请求 + 指数退避重试 + firecrawl 额度护栏。"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+
+class Budget:
+    """firecrawl 云额度计数器（线程安全）。单次采集总调用数护栏。"""
+
+    def __init__(self, limit: int = 12) -> None:
+        self.limit = limit
+        self.used = 0
+        self._lock = threading.Lock()
+
+    def allow(self) -> bool:
+        with self._lock:
+            if self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+    @property
+    def used_now(self) -> int:
+        return self.used
+
+
+def post_json(url: str, body: dict, headers: dict | None = None,
+              timeout: int = 40, retries: int = 2) -> dict:
+    """POST JSON，429/5xx/超时按 2^n 指数退避重试；仍失败抛异常。"""
+    last: BaseException | None = None
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode('utf-8'),
+                headers=headers or {'Content-Type': 'application/json'})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (429,) or e.code >= 500:
+                if attempt < retries:
+                    time.sleep(2 ** attempt)
+                    continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            last = e
+            if attempt < retries:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+    raise last
+
+
+def firecrawl(cfg, budget: Budget | None, path: str, body: dict,
+              timeout: int = 90, retries: int = 2) -> dict:
+    """调 firecrawl REST；无 key 或超出预算直接抛错（由调用方降级）。"""
+    if not cfg.firecrawl_api_key:
+        raise RuntimeError('firecrawl: no api key')
+    if budget is not None and not budget.allow():
+        raise RuntimeError('firecrawl: budget exhausted')
+    return post_json(cfg.firecrawl_base_url + path, body,
+                     headers={'Content-Type': 'application/json',
+                              'Authorization': f'Bearer {cfg.firecrawl_api_key}'},
+                     timeout=timeout, retries=retries)
