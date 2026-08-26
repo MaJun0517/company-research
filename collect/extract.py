@@ -1,16 +1,18 @@
-"""结构化抽取层：firecrawl /v2/extract 主力（云端 LLM + JSON schema）。
+"""结构化抽取层：firecrawl /v2/scrape 的 json format 主力（云端 LLM + JSON schema）。
 
-- FirecrawlExtractor：对章节来源 URL 用 schema 抽取结构化事实，enableWebSearch 补漏。受预算约束，失败跳过不阻塞。
-- Crawl4aiLlmExtractor：本地 crawl4ai /llm 抽取——仅当容器配置了 LLM provider key 时可用（现状未配置，默认不用）。
+- FirecrawlExtractor：对章节来源 URL 用 schema 抽取结构化事实。走 reserved 预留配额，失败跳过不阻塞。
+- Crawl4aiLlmExtractor：本地 crawl4ai /llm 抽取——仅当 cfg.crawl4ai_llm=true（容器配了 LLM provider key）时启用。
 
 结果统一为 dict，写进 facts.json 与 facts.md 的「结构化数据」块。
 """
 from __future__ import annotations
 
+import json
 import re
 
 from .anysearch import rpc, rpc_text
-from .http import firecrawl, post_json
+from .fetch import _is_pdf_url
+from .http import firecrawl, get_json, post_json
 
 # 抽取来源偏好：财务/机构域优先，视频/社交排除
 _GOOD_DOM = ('ir.', 'finance.', 'futu', 'eastmoney', 'cninfo', 'xueqiu', 'sina',
@@ -18,19 +20,74 @@ _GOOD_DOM = ('ir.', 'finance.', 'futu', 'eastmoney', 'cninfo', 'xueqiu', 'sina',
 _BAD_DOM = ('youtube', 'bilibili', 'zhihu', 'weibo', 'douyin', 'video', 'v.qq', 'tiktok')
 
 
-def prefer_urls(urls: list[str], n: int = 3) -> list[str]:
-    """按来源质量排序取前 n 个（稳定排序，同分保原序）。"""
-    def score(u: str) -> int:
-        low = u.lower()
-        s = 0
-        if any(d in low for d in _GOOD_DOM):
-            s += 2
-        if any(d in low for d in _BAD_DOM):
-            s -= 2
-        if re.search(r'/(report|annual|financial|业绩|年报|財報|公告|ir)/', low):
-            s += 1
+def score_url(url: str) -> int:
+    """来源质量打分：PDF 年报/财务机构域加分、视频社交减分、财务路径加分。"""
+    low = url.lower()
+    s = 0
+    if any(d in low for d in _GOOD_DOM):
+        s += 2
+    if any(d in low for d in _BAD_DOM):
+        s -= 2
+    if re.search(r'/(report|annual|financial|业绩|年报|財報|公告|ir)/', low):
+        s += 1
+    if _is_pdf_url(url):
+        s += 3
+    return s
+
+
+def _has_brand(text: str, brand: str) -> bool:
+    """来源标题/摘要是否命中目标品牌词（大小写不敏感）。"""
+    return bool(brand) and len(brand) >= 2 and brand.lower() in text.lower()
+
+
+def _looks_like_report(url: str, title: str) -> bool:
+    """是否疑似某家公司的年报/公告（PDF 或标题含年报/公告字样）。"""
+    if _is_pdf_url(url):
+        return True
+    return bool(re.search(r'年报|年度报告|招股说明书|招股书|公告', (title or '')[:60]))
+
+
+def score_source(result, brand: str) -> int:
+    """综合 质量 + 相关性 打分（深抓选页/抽取选源共用）。
+
+    品牌词命中 +3；无品牌信号但疑似别家上市公司年报/公告 → -5 强降权，
+    避免无关年报挤占深抓名额或抽取配额。
+    """
+    s = score_url(result.url)
+    text = (result.title or '') + ' ' + (result.snippet or '')
+    if _has_brand(text, brand):
+        s += 3
+    elif _looks_like_report(result.url, result.title):
+        s -= 6  # 恒低于普通来源（财务域年报基础分最多 +5），垫底
+    return s
+
+
+def relevant_sources(sources, brand: str, n: int = 3):
+    """按 质量+相关性 排序取前 n 个来源；无品牌信号的年报/公告类最多 1 个。
+
+    对无公开财务的（私人）公司，避免把抽取配额空耗在别家上市公司年报上；
+    同时保留最多 1 个疑似竞争对手年报的窗口，供对标类抽取使用。
+    抽取目标优先 HTML：PDF 年报对 firecrawl/crawl4ai 的 json/llm 抽取可靠性差（实测失败）。
+    """
+    if not sources:
+        return []
+
+    def extract_score(r):
+        s = score_source(r, brand)
+        if _is_pdf_url(r.url):
+            s -= 6
         return s
-    return sorted(urls, key=lambda u: -score(u))[:n]
+
+    ranked = sorted(sources, key=lambda r: -extract_score(r))
+    no_brand_reports = []
+    rest = []
+    for r in ranked:
+        text = (r.title or '') + ' ' + (r.snippet or '')
+        if not _has_brand(text, brand) and _looks_like_report(r.url, r.title):
+            no_brand_reports.append(r)
+        else:
+            rest.append(r)
+    return (rest + no_brand_reports[:1])[:n]
 
 # 高价值章节 -> JSON schema（firecrawl extract 用，也是 crawl4ai /llm 的 schema）
 EXTRACT_SCHEMAS = {
@@ -158,7 +215,7 @@ class FirecrawlExtractor:
         if not urls:
             return None
         prompt = f"{PROMPTS.get(section, '')} 目标公司：{company}。数据不足的字段留空，不要编造。"
-        for url in urls[:2]:
+        for url in urls:
             body = {
                 'url': url,
                 'formats': [{'type': 'markdown'},
@@ -166,7 +223,9 @@ class FirecrawlExtractor:
                 'onlyMainContent': True,
             }
             try:
-                d = firecrawl(self.cfg, self.budget, '/scrape', body, timeout=150, retries=1)
+                # reserved=True：抽取是最高价值阶段，占用为它预留的配额
+                d = firecrawl(self.cfg, self.budget, '/scrape', body, timeout=150, retries=1,
+                              reserved=True)
                 data = d.get('data') or {}
                 extracted = data.get('json') or {}
             except Exception:
@@ -186,6 +245,20 @@ def _is_substantial(obj: dict) -> bool:
     return any(str(v).strip().lower() not in placeholders for v in vals)
 
 
+def _unwrap_llm_result(d: dict) -> dict | None:
+    """解包 /llm 完成结果：result 可能是 抽取列表 / {extracted_content} / 直接对象。"""
+    result = d.get('result') or d.get('data')
+    if isinstance(result, list):            # 服务器返回抽取数组：[{...}, ...]
+        for item in result:
+            if isinstance(item, dict) and item:
+                return item
+        return None
+    if isinstance(result, dict):
+        inner = result.get('extracted_content')
+        return inner if isinstance(inner, dict) else result
+    return result if isinstance(result, dict) else None
+
+
 class Crawl4aiLlmExtractor:
     """本地 /llm 抽取。仅当容器配置 LLM provider key 时可用；否则异常被上层捕获降级。"""
 
@@ -197,28 +270,30 @@ class Crawl4aiLlmExtractor:
         if self.cfg.crawl4ai_api_token:
             hdr['Authorization'] = f'Bearer {self.cfg.crawl4ai_api_token}'
         try:
+            # 服务器 LlmJobPayload.schema 要求 JSON 字符串（dict 会 422）
             d = post_json(self.cfg.crawl4ai_url + '/llm/job',
-                          {'url': url, 'q': query, 'schema': schema},
+                          {'url': url, 'q': query, 'schema': json.dumps(schema, ensure_ascii=False)},
                           headers=hdr, timeout=60, retries=1)
-            job_id = d.get('job_id')
-            if not job_id:
+            task_id = d.get('task_id') or d.get('job_id')
+            if not task_id:
                 return None
-            return self._poll(job_id, hdr)
+            return self._poll(task_id, hdr)
         except Exception:
             return None
 
-    def _poll(self, job_id: str, hdr: dict) -> dict | None:
+    def _poll(self, task_id: str, hdr: dict) -> dict | None:
         import time
+        # 状态端点是 GET /llm/job/{task_id}；轮询上限 30s（DeepSeek 首次调用较慢）
         for _ in range(10):
             time.sleep(3)
             try:
-                d = post_json(self.cfg.crawl4ai_url + f'/llm/job/{job_id}', {},
-                              headers=hdr, timeout=30, retries=0)
+                d = get_json(self.cfg.crawl4ai_url + f'/llm/job/{task_id}',
+                             headers=hdr, timeout=30, retries=0)
             except Exception:
                 continue
             status = d.get('status') or d.get('state')
             if status in ('completed', 'success', 'done'):
-                return (d.get('result') or {}).get('extracted_content') or d.get('result') or d.get('data') or {}
+                return _unwrap_llm_result(d)
             if status in ('failed', 'error'):
                 return None
         return None
@@ -226,14 +301,19 @@ class Crawl4aiLlmExtractor:
 
 def extract_section(provider: str, cfg, budget, urls: list[str], section: str,
                     company: str, schema: dict) -> dict | None:
-    """按 provider 路由：auto 优先本地 crawl4ai（若可用），否则 firecrawl。"""
+    """按 provider 路由：auto 仅在显式开启本地 LLM 时先试 crawl4ai，否则直接 firecrawl。
+
+    /llm 需要 crawl4ai 容器配置 LLM provider key（CRAWL4AI_LLM=true）；未开启时跳过，
+    避免每章节空轮询白等。
+    """
     if provider in ('firecrawl', 'auto'):
-        if provider == 'auto':
-            # 本地 /llm 只在能跑时试一次，失败回退 firecrawl
-            local = Crawl4aiLlmExtractor(cfg).extract(urls[0], PROMPTS.get(section, ''), schema)
+        if provider == 'auto' and cfg.crawl4ai_llm:
+            local = Crawl4aiLlmExtractor(cfg).extract(
+                urls[0], f"{PROMPTS.get(section, '')} 目标公司：{company}。数据不足的字段留空，不要编造。", schema)
             if local:
                 return local
         return FirecrawlExtractor(cfg, budget).extract(urls, section, company, schema)
     if provider == 'crawl4ai':
-        return Crawl4aiLlmExtractor(cfg).extract(urls[0], PROMPTS.get(section, ''), schema)
+        return Crawl4aiLlmExtractor(cfg).extract(
+            urls[0], f"{PROMPTS.get(section, '')} 目标公司：{company}。数据不足的字段留空，不要编造。", schema)
     return None

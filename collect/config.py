@@ -15,16 +15,19 @@ _KEY_MAP = {
     'ANYSEARCH_API_KEY': 'anysearch_api_key',
     'CRAWL4AI_URL': 'crawl4ai_url',
     'CRAWL4AI_API_TOKEN': 'crawl4ai_api_token',
+    'CRAWL4AI_LLM': 'crawl4ai_llm',
     'FIRECRAWL_BASE_URL': 'firecrawl_base_url',
     'FIRECRAWL_API_KEY': 'firecrawl_api_key',
+    'ENABLE_FIRECRAWL': 'enable_firecrawl',
     'MAX_CRAWL_URLS': 'max_crawl_urls',
     'CACHE_TTL_HOURS': 'cache_ttl_hours',
     'ENABLE_EXTRACTION': 'enable_extraction',
     'EXTRACTION_PROVIDER': 'extraction_provider',
     'MAX_FIRECRAWL_CALLS': 'max_firecrawl_calls',
+    'FIRE_CRAWL_EXTRACT_RESERVE': 'extract_reserve',
 }
-_INT_KEYS = {'max_crawl_urls', 'cache_ttl_hours', 'max_firecrawl_calls'}
-_BOOL_KEYS = {'enable_extraction'}
+_INT_KEYS = {'max_crawl_urls', 'cache_ttl_hours', 'max_firecrawl_calls', 'extract_reserve'}
+_BOOL_KEYS = {'enable_extraction', 'crawl4ai_llm', 'enable_firecrawl'}
 
 
 @dataclass
@@ -33,13 +36,16 @@ class Config:
     anysearch_api_key: str = ''
     crawl4ai_url: str = 'http://localhost:11237'
     crawl4ai_api_token: str = ''
+    crawl4ai_llm: bool = False  # crawl4ai 容器是否配了 LLM provider（决定 /llm 抽取可用性）
     firecrawl_base_url: str = 'https://api.firecrawl.dev/v2'
     firecrawl_api_key: str = ''
+    enable_firecrawl: bool = True  # 总开关；false 时 firecrawl 全链路降级为本地 + anysearch
     max_crawl_urls: int = 8
     cache_ttl_hours: int = 24
     enable_extraction: bool = True
     extraction_provider: str = 'firecrawl'  # auto|firecrawl|crawl4ai|off
     max_firecrawl_calls: int = 12
+    extract_reserve: int = 0  # 给结构化抽取预留的 firecrawl 配额；0=自动取预算一半
     cache_dir: str = ''
 
     def __post_init__(self) -> None:

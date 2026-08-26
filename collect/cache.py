@@ -1,6 +1,7 @@
 """磁盘缓存：搜索按 (report_type, section, query, date)，抓取按 (url, date)。TTL 24h。
 
-key = sha1(parts + 当天日期)，避免跨天复用旧数据。
+key = sha1(version + parts + 当天日期)，避免跨天复用旧数据。
+CACHE_VERSION 在缓存结构/抓取截断策略变更时递增，使旧缓存自动失效。
 """
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import os
 import threading
 import time
 from datetime import date
+
+CACHE_VERSION = 'v4'  # 缓存结构/内容策略版本；变更会失效全部旧缓存（v4: HTML 导航清洗）
 
 
 class Cache:
@@ -27,7 +30,7 @@ class Cache:
                 self.enabled = False
 
     def _key_path(self, kind: str, *parts: str) -> str:
-        s = '|'.join(parts) + '|' + date.today().isoformat()
+        s = '|'.join((CACHE_VERSION,) + parts) + '|' + date.today().isoformat()
         h = hashlib.sha1(s.encode('utf-8')).hexdigest()[:20]
         return os.path.join(self.dir, f'{kind}_{h}.json')
 

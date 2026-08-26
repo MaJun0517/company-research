@@ -3,20 +3,36 @@
 - Crawl4aiFetcher：`POST /crawl {urls:[...]}` 一次批量（结果取 markdown.raw_markdown）；单 URL 走 /md（query 时 bm25 定向）。
 - FirecrawlFetcher：单页 scrape（反爬/JS/难抓页兜底，受预算约束）。
 - AnysearchExtractFetcher：末位降级（HTML only）。
+
+抓取正文统一走 text.strip_nav_links（去导航/菜单行）+ smart_truncate（优先含财务关键词段落），不再一刀切前 N 字。
 """
 from __future__ import annotations
 
+import logging
 import re
 
 from .anysearch import rpc, rpc_text
 from .http import firecrawl, post_json
+from .log import get_logger
+from .text import smart_truncate, strip_nav_links
+
+logger = get_logger('fetch')
 
 HTML_TEXT_LIMIT = 8000   # 单页 HTML 深抓输出上限
 MIN_VALID = 50           # 低于此长度视为抓取失败
 
 
+def _clean_html(md: str) -> str:
+    """HTML 深抓正文清洗：去导航/菜单行 + 智能截断。"""
+    return smart_truncate(strip_nav_links(md), HTML_TEXT_LIMIT)
+
+# .pdf 结尾（容忍查询串/锚点），或 ?key=xxx.pdf 这类带参数的 PDF 链接
+_PDF_RE = re.compile(r'\.pdf(?:\?|#|$)', re.IGNORECASE)
+_QUERY_PDF_RE = re.compile(r'[?&][^=&\s]+=[^&\s]*\.pdf(?:\?|#|&|$)', re.IGNORECASE)
+
+
 def _is_pdf_url(url: str) -> bool:
-    return bool(re.search(r'\.pdf([?#]|$)', url, re.IGNORECASE))
+    return bool(_PDF_RE.search(url) or _QUERY_PDF_RE.search(url))
 
 
 class Crawl4aiFetcher:
@@ -45,6 +61,7 @@ class Crawl4aiFetcher:
                                               'page_timeout': 20000}},
                           headers=hdr, timeout=120, retries=1)
         except Exception:
+            logger.warning('crawl4ai /crawl 批量抓取失败（%d 个 URL）', len(urls))
             return out
         for r in (d.get('results') or []):
             u = r.get('url')
@@ -53,7 +70,7 @@ class Crawl4aiFetcher:
             md = r.get('markdown') or {}
             text = (md.get('raw_markdown') or md.get('markdown_with_citations') or '').strip()
             if r.get('success') and len(text) >= MIN_VALID:
-                out[u] = text[:HTML_TEXT_LIMIT]
+                out[u] = _clean_html(text)
         return out
 
     def fetch(self, url: str, query: str | None = None) -> str | None:
@@ -70,7 +87,7 @@ class Crawl4aiFetcher:
         except Exception:
             return None
         md = (d.get('markdown') or '').strip()
-        return md[:HTML_TEXT_LIMIT] if len(md) >= MIN_VALID else None
+        return _clean_html(md) if len(md) >= MIN_VALID else None
 
 
 class FirecrawlFetcher:
@@ -84,7 +101,7 @@ class FirecrawlFetcher:
                           {'url': url, 'formats': ['markdown'], 'onlyMainContent': True},
                           timeout=60, retries=1)
             md = (d.get('data') or {}).get('markdown') or ''
-            return md[:HTML_TEXT_LIMIT] if len(md) >= MIN_VALID else None
+            return _clean_html(md) if len(md) >= MIN_VALID else None
         except Exception:
             return None
 
@@ -96,6 +113,6 @@ class AnysearchExtractFetcher:
     def fetch(self, url: str) -> str | None:
         try:
             text = rpc_text(rpc(self.cfg, 'extract', {'url': url}, timeout=60, retries=1)).strip()
-            return text[:HTML_TEXT_LIMIT] if len(text) >= MIN_VALID else None
+            return _clean_html(text) if len(text) >= MIN_VALID else None
         except Exception:
             return None

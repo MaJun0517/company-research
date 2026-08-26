@@ -1,7 +1,7 @@
 """企业调研数据采集器（重构版）。
 
 anysearch batch_search 并行搜索 → crawl4ai /crawl 批量深抓（firecrawl/anysearch 兜底）→
-firecrawl /v2/extract 结构化抽取 → facts.md + facts.json 双产物。
+firecrawl /v2/scrape json 结构化抽取 → facts.md + facts.json 双产物。
 
 用法：python collector.py "公司名" [company_overview|industry_report] [--no-cache] [--no-extract] [--max-urls N]
 
@@ -21,6 +21,7 @@ from datetime import date
 
 from collect.cache import Cache
 from collect.config import load_config
+from collect.log import configure_logging
 from collect.pipeline import collect_facts
 from collect.spec import COLLECTION_SPEC
 
@@ -28,27 +29,30 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 
 def collect(company: str, report_type: str, use_cache: bool = True,
-            enable_extraction: bool | None = None, max_urls: int | None = None) -> str | None:
+            enable_extraction: bool | None = None, max_urls: int | None = None,
+            industry: str = '') -> str | None:
     """采集指定报告类型数据，返回 facts markdown；失败返回 None。"""
     if report_type not in COLLECTION_SPEC:
         return None
     cfg = load_config()
     cache = Cache(cfg.cache_dir, cfg.cache_ttl_hours, enabled=use_cache)
     result = collect_facts(cfg, company, report_type, cache,
-                           enable_extraction=enable_extraction, max_urls=max_urls)
+                           enable_extraction=enable_extraction, max_urls=max_urls,
+                           industry=industry)
     return result['md'] if result else None
 
 
 def write_facts(company: str, report_type: str, out_dir: str | None = None,
                 use_cache: bool = True, enable_extraction: bool | None = None,
-                max_urls: int | None = None) -> str | None:
+                max_urls: int | None = None, industry: str = '') -> str | None:
     """采集并落盘 facts.md + facts.json（中间产物，默认写入 .work/），返回 .md 路径；无结果返回 None。"""
     if report_type not in COLLECTION_SPEC:
         return None
     cfg = load_config()
     cache = Cache(cfg.cache_dir, cfg.cache_ttl_hours, enabled=use_cache)
     result = collect_facts(cfg, company, report_type, cache,
-                           enable_extraction=enable_extraction, max_urls=max_urls)
+                           enable_extraction=enable_extraction, max_urls=max_urls,
+                           industry=industry)
     if not result:
         return None
     out_dir = out_dir or os.path.join(PROJECT_ROOT, '.work')  # 中间产物不进 output/
@@ -136,15 +140,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument('--no-cache', action='store_true', help='绕过磁盘缓存')
     p.add_argument('--no-extract', action='store_true', help='关闭结构化抽取')
     p.add_argument('--max-urls', type=int, default=None, help='深抓 URL 上限')
+    p.add_argument('--industry', default='', help='行业词（如"人工智能决策"），补齐行业面查询；空则跳过')
     return p.parse_args(argv)
 
 
 def main() -> int:
+    configure_logging()
     args = _parse_args(sys.argv[1:])
     path = write_facts(args.company, args.report_type,
                        use_cache=not args.no_cache,
                        enable_extraction=False if args.no_extract else None,
-                       max_urls=args.max_urls)
+                       max_urls=args.max_urls,
+                       industry=args.industry)
     if path:
         print(f'facts 已写入: {path}（附 .json 结构化数据）')
         return 0
