@@ -9,6 +9,7 @@ description: 行业调研报告生成器（公司概况内容融入行业章节�
 
 ## 输入
 - 公司名称（必填）。若用户未提供，先询问。
+- 行业词（可选，用于补齐"市场规模/政策/技术趋势"等章节的**行业面**查询，如"人工智能决策""求解器软件"）。用户未提供时可从公司业务推断，或留空（留空则纯行业查询自动跳过）。
 
 ## 流程（全部在本会话内完成，不调用任何 claude 子进程）
 
@@ -16,10 +17,10 @@ description: 行业调研报告生成器（公司概况内容融入行业章节�
 在仓库目录 `C:\Users\Ma191\Desktop\company-research` 执行：
 
 ```bash
-python collector.py "<公司名>" industry_report
+python collector.py "<公司名>" industry_report [--industry "<行业词>"]
 ```
 
-生成 `.work/<公司名>_行业调研_调研数据.md` 和 `.json`（中间产物，不进 `output/`；anysearch + crawl4ai + markitdown PDF + firecrawl 结构化抽取采集的事实与来源）。行业采集已包含公司特定查询（财务/份额/风险/战略），一次采集覆盖行业 + 公司概况数据。
+生成 `.work/<公司名>_行业调研_调研数据.md` 和 `.json`（中间产物，不进 `output/`；anysearch + crawl4ai + markitdown PDF + firecrawl 结构化抽取采集的事实与来源）。行业采集已包含公司特定查询（财务/份额/风险/战略）；指定 `--industry` 后额外执行纯行业查询，补齐市场规模/政策/技术趋势等**行业面**数据。一次采集覆盖行业 + 公司概况数据。
 
 若采集失败（无 facts 文件或命令报错），直接跳到第 3 步，用你自己的 WebSearch / WebFetch 调研补充。
 
