@@ -35,3 +35,6 @@ Thumbs.db
 
 # Working files (facts / report md)
 .work/
+
+# WorkBuddy project data (memory)
+.workbuddy/
